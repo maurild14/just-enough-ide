@@ -2,6 +2,7 @@ import { nativeMount } from './measure.ts'
 import { expect, mock, test, type Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { drawnLine, findKey, lineWidths, type Node } from './measure.ts'
+import { world as searchWorld } from '../../test/claude-search.ts'
 
 const SURFACES = ['terminal', 'desktop'] as const
 const WIDTHS = [24, 40, 80, 120] as const
@@ -35,7 +36,7 @@ const posix = (p: string) => p.replaceAll('\\', '/').replace(/^[A-Za-z]:/, '')
 const FILES = ['README.md', 'people.csv', 'logo.bin', 'big.log', 'empty.txt', 'src/index.ts', 'src/api/user.ts']
 
 test('returning from preview restores native focus to the selected Files row', async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   await world($, on)
   const ui = await nativeMount($)({ plugin: 'jei', surface: 'terminal', component: 'Pane', props: paneProps(80), requestId: 'jei' })
   await ui.press({ key: 'row-README.md' }); await ui.press({ key: 'back' })
@@ -44,7 +45,7 @@ test('returning from preview restores native focus to the selected Files row', a
 })
 
 test('Down from a short filename query retains native list arrow routing', async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   await world($, on)
   const ui = await nativeMount($)({ plugin: 'jei', surface: 'terminal', component: 'Pane', props: paneProps(80), requestId: 'jei' })
   await ui.input({ key: 'filter', text: 'user', kind: 'change' })
@@ -53,7 +54,7 @@ test('Down from a short filename query retains native list arrow routing', async
 })
 
 test('Files native Windows confirmation refuses a canonical Unicode sibling before effects', async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   const seen = await world($, on, true, undefined, path => path.replace(ROOT, path.includes('/src') ? 'C:/fixture/K' : 'C:/fixture/k'))
   await $.classic.CwdChanged({ old_cwd: ROOT, new_cwd: `C:${ROOT}` })
   const ui = await nativeMount($)({ plugin: 'jei', surface: 'terminal', component: 'Pane', props: paneProps(24, 5), requestId: 'jei' })
@@ -66,7 +67,7 @@ test('Files native Windows confirmation refuses a canonical Unicode sibling befo
 })
 
 test('Files operations stay reachable, own typed input, cancel and always confirm deletion at five rows', { timeoutMs: 60_000 }, async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   const seen = await world($, on)
   for (const surface of SURFACES) for (const width of WIDTHS) {
     const ui = await nativeMount($)({ plugin: 'jei', surface, component: 'Pane', props: paneProps(width, 5), requestId: 'jei' })
@@ -102,7 +103,7 @@ test('Files operations stay reachable, own typed input, cancel and always confir
 })
 
 test('Files rename/move long-prefill editors and file confirmation retain native bounds through resize', { timeoutMs: 60_000 }, async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   await world($, on)
   const longName = 'long-'.repeat(12) + 'file.txt', rel = `src/api/${longName}`
   TREE[`${ROOT}/src/api`]!.push(file(longName))
@@ -131,7 +132,7 @@ test('Files rename/move long-prefill editors and file confirmation retain native
 })
 
 test('Files changed cwd and changed source after confirmation refuse with zero process effects', async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   const seen = await world($, on)
   const ui = await nativeMount($)({ plugin: 'jei', surface: 'terminal', component: 'Pane', props: paneProps(24, 5), requestId: 'jei' })
   await $.ui.focus({ component: 'Pane', requestId: 'jei', plugin: 'jei', element: 'row-src', origin: { kind: 'person' } })
@@ -150,7 +151,7 @@ test('Files changed cwd and changed source after confirmation refuse with zero p
 })
 
 test('Files duplicate native submits perform only one effect', async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   const savedTree = JSON.stringify(TREE), savedContent = JSON.stringify(CONTENT), seen = await world($, on, true)
   try {
     const ui = await nativeMount($)({ plugin: 'jei', surface: 'terminal', component: 'Pane', props: paneProps(24, 5), requestId: 'jei' })
@@ -169,7 +170,7 @@ test('Files duplicate native submits perform only one effect', async ($, on) => 
 
 for (const phase of ['begin', 'apply'] as const) test(`Files ${phase} loses a real compare-and-set retry without taking another operation's lock`, async ($, on) => {
   let armed = false, injected = false, owner: string | null | undefined
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   on('state.set', async (_$, event, next) => {
     if (armed && !injected && event.key === 'tree' && event.ifVersion !== undefined && (phase === 'begin' ? event.value.operationBusy && !event.previous?.operationBusy : event.value.operation?.working && !event.previous?.operation?.working)) {
       injected = true
@@ -192,7 +193,7 @@ for (const phase of ['begin', 'apply'] as const) test(`Files ${phase} loses a re
 })
 
 test('Files releases a preparing owner when native cwd change beats the editor installation retry', { timeoutMs: 60_000 }, async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   const clock = mock.clock(on, { now: 0 }), other = '/work/other-app', savedTree = JSON.stringify(TREE)
   let armed = false, paused = false, misses = 0, current = ROOT
   let pending: Promise<unknown> | undefined
@@ -220,7 +221,7 @@ test('Files releases a preparing owner when native cwd change beats the editor i
 })
 
 for (const stage of ['acquisition', 'installation'] as const) test(`Files releases its preparation after a one-shot native tree ${stage} error`, async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   on('ui.log', () => ({ value: undefined }))
   let armed = false, rejected = false
   on('state.set', (_$, event, next) => {
@@ -240,7 +241,7 @@ for (const stage of ['acquisition', 'installation'] as const) test(`Files releas
 })
 
 test('Files holds its effect owner across cwd change/cancel and cannot release or select into another project', { timeoutMs: 60_000 }, async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   const clock = mock.clock(on, { now: 0 })
   let owner: string | null | undefined, selected: string | undefined
   on('state.set', async (_$, event, next) => {
@@ -286,7 +287,7 @@ test('Files holds its effect owner across cwd change/cancel and cannot release o
 test('repeated Files focus and boundary scroll leave selection state unchanged', async ($, on) => {
   const writes: string[] = []
   on('state.set', (_$, e, next) => { writes.push(e.key); return next(e) })
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   await world($, on)
   const ui = await mountAt($)
   const focus = { component: 'Pane' as const, requestId: 'jei', plugin: 'jei', element: 'row-docs', origin: { kind: 'person' as const } }
@@ -404,7 +405,7 @@ async function world($: Engine, on: On, operations = false, onRun?: (argv: reado
 }
 
 for (const phase of ['post-refresh', 'tree-retry', 'pane-retry'] as const) test(`Files completion refuses ${phase} publication after a native cwd change`, { timeoutMs: 60_000 }, async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   const clock = mock.clock(on, { now: 0 })
   const other = '/work/other-app', savedTree = JSON.stringify(TREE), savedContent = JSON.stringify(CONTENT)
   let effected = false, changed = false, current = ROOT, misses = 0
@@ -443,13 +444,18 @@ for (const phase of ['post-refresh', 'tree-retry', 'pane-retry'] as const) test(
 })
 
 for (const scenario of ['hidden', 'capped', 'hidden-parent', 'git-fallback'] as const) test(`Files successful ${scenario} destination has a visible native row or explicit fallback`, { timeoutMs: 60_000 }, async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   const savedTree = JSON.stringify(TREE), savedContent = JSON.stringify(CONTENT), seen = await world($, on, true)
   TREE[ROOT]!.push(dir('.private'), dir('.git')); TREE[`${ROOT}/.private`] = []; TREE[`${ROOT}/.git`] = []
   if (scenario === 'capped') TREE[ROOT]!.push(...Array.from({ length: 501 }, (_, i) => file(`entry${String(i).padStart(3, '0')}.txt`)))
   try {
     const ui = await nativeMount($)({ plugin: 'jei', surface: 'terminal', component: 'Pane', props: paneProps(40, 5), requestId: 'jei' })
     const moving = scenario === 'hidden-parent' || scenario === 'git-fallback', destination = scenario === 'hidden' ? '.new.txt' : scenario === 'capped' ? 'zzz-new.txt' : scenario === 'hidden-parent' ? '.private/after.txt' : '.git/after.txt'
+    if (scenario === 'capped') {
+      // README.md sorts after the 500th entry. Reveal it before using it as an operation source.
+      await $.command.run(jei('README.md'))
+      expect(await ui.find({ key: 'row-README.md' })).toBeDefined()
+    }
     await $.ui.focus({ component: 'Pane', requestId: 'jei', plugin: 'jei', element: `row-${moving ? 'src/api/user.ts' : 'README.md'}`, origin: { kind: 'person' } })
     await ui.press({ key: moving ? 'key-m' : 'key-n' }); await ui.input({ key: 'files-operation-input', text: destination, kind: 'submit' })
     if (scenario === 'git-fallback') { expect(seen.toasts.at(-1)).toContain(destination); expect(seen.toasts.at(-1)).toContain('.git is hidden'); expect((await ui.findAll({ type: 'Button' })).some(row => row.key?.startsWith('row-') && row.children.some(child => typeof child === 'object' && child !== null && 'props' in child && (child.props as { inverse?: boolean }).inverse))).toBe(true) }
@@ -461,6 +467,22 @@ for (const scenario of ['hidden', 'capped', 'hidden-parent', 'git-fallback'] as 
     }
     await ui.unmount()
   } finally { for (const key of Object.keys(TREE)) delete TREE[key]; Object.assign(TREE, JSON.parse(savedTree)); for (const key of Object.keys(CONTENT)) delete CONTENT[key]; Object.assign(CONTENT, JSON.parse(savedContent)) }
+})
+
+test('the capped-folder count opens filename search for omitted entries', async ($, on) => {
+  on('ui.focus', { plugin: '*' }, () => ({}))
+  const saved = TREE[ROOT]!
+  TREE[ROOT] = Array.from({ length: 502 }, (_, i) => file(`test${String(i).padStart(3, '0')}`))
+  try {
+    await world($, on, true)
+    await $.command.run(jei('test499'))
+    const ui = await mountAt($, 24, 16)
+    expect((await ui.find({ key: 'more-…' }))?.props.label).toBe('2 more · f to filter')
+    await ui.press({ key: 'more-…' })
+    await ui.input({ key: 'filter', text: 'test500', kind: 'change' })
+    expect(await ui.find({ key: 'row-test500' })).toBeDefined()
+    await ui.unmount()
+  } finally { TREE[ROOT] = saved }
 })
 
 test('Files mutation invalidation wins over an already started old filename-list refresh', { timeoutMs: 60_000 }, async ($, on) => {
@@ -489,7 +511,7 @@ test('Files mutation invalidation wins over an already started old filename-list
 })
 
 for (const surface of SURFACES) test(`Files new entry retains expanded descendants on ${surface}`, async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   const savedTree = JSON.stringify(TREE), savedContent = JSON.stringify(CONTENT)
   await world($, on, true)
   try {
@@ -522,7 +544,7 @@ test('Files cancel and refused rename retain the filename filter on both native 
 })
 
 test('Files mutations refresh caches/state, select surviving targets and never simulate failed or skipped moves', { timeoutMs: 60_000 }, async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   const savedTree = JSON.stringify(TREE), savedContent = JSON.stringify(CONTENT), seen = await world($, on, true)
   try {
     for (const surface of SURFACES) {
@@ -618,6 +640,54 @@ test('h toggles hidden files', async ($, on) => {
     await ui.unmount()
   }
 })
+
+for (const surface of SURFACES) {
+  test(`Files does not target hidden or unmatched files and reveals explicit paths on ${surface}`, async ($, on) => {
+    on('ui.focus', { plugin: '*' }, () => ({}))
+    const seen = await world($, on, true)
+    await $.command.run(jei('README.md'))
+    const ui = await nativeMount($)({ plugin: 'jei', surface, component: 'Pane', props: paneProps(80), requestId: 'jei' })
+    await ui.press({ key: 'key-f' })
+    await ui.input({ key: 'filter', text: 'user', kind: 'change' })
+    await ui.input({ key: 'filter', text: 'env', kind: 'change' })
+    expect(await ui.find({ key: 'row-.env' })).toBeUndefined()
+    await ui.input({ key: 'filter', text: 'env', kind: 'submit' })
+    expect(await ui.find({ key: 'preview-title' })).toBeUndefined()
+    await ui.press({ key: 'key-h' })
+    expect(await ui.find({ key: 'row-.env' })).toBeDefined()
+    await ui.press({ key: 'key-f' })
+    await ui.input({ key: 'filter', text: 'user', kind: 'change' })
+    await ui.input({ key: 'filter', text: 'zzzz', kind: 'change' })
+    await ui.press({ key: 'files-cancel' })
+    for (const key of ['a', 'o', 'r', 'm', 'd']) await ui.press({ key: `key-${key}` })
+    expect(seen.fills).toEqual([])
+    expect(seen.runs.some(argv => argv[0] === 'xdg-open')).toBe(false)
+    expect(await ui.find({ key: 'files-operation-title' })).toBeUndefined()
+    await $.command.run(jei('src/api/user.ts'))
+    expect((await ui.find({ key: 'filter' }))?.props.value).toBe('')
+    await ui.press({ key: 'key-a' })
+    expect(seen.fills.at(-1)?.text).toBe('@src/api/user.ts ')
+    await ui.unmount()
+  })
+
+  test(`Quick Open marks the editor line and Search exposes late source matches on ${surface}`, { options: { editorCommand: 'example-editor {path}:{line}' } }, async ($, on) => {
+    const seen = await searchWorld($, on)
+    seen.files['src/account.ts'] = 'x'.repeat(100) + 'load\r\nlast\r\n'
+    await $.command.run(jei('search'))
+    const ui = await nativeMount($)({ plugin: 'jei', surface, component: 'Pane', props: paneProps(40), requestId: 'jei' })
+    await ui.input({ key: 'search-query', text: 'load', kind: 'submit' }); await seen.clock.advance(300)
+    await ui.press({ key: 'search-row-match-0' })
+    expect((await ui.find({ type: 'Code' }))?.props.source).toContain('load')
+    expect(await ui.find({ key: 'key-m' })).toBeUndefined()
+    await ui.press({ key: 'back' })
+    await ui.press({ key: 'key-q' })
+    await ui.input({ key: 'search-query', text: 'account:500', kind: 'submit' })
+    expect(await ui.find({ key: 'preview-line-2' })).toBeDefined()
+    await ui.press({ key: 'key-o' })
+    expect(seen.runs.find(argv => argv[0] === 'example-editor')?.at(-1)).toContain('account.ts:2')
+    await ui.unmount()
+  })
+}
 
 test('f opens the filter and typing ranks the best file first', async ($, on) => {
   await world($, on)
@@ -960,7 +1030,7 @@ test('follow-agent never takes over an open preview', async ($, on) => {
 })
 
 test('the selected row is inverted unless the focus ring is on it', async ($, on) => {
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   await world($, on)
   await $.command.run(jei(`${ROOT}/src/api/user.ts`))
   const ui = await mountAt($)
@@ -1048,7 +1118,8 @@ test('a preview of long lines cuts them at the edge, so the hint keys stay drawn
       expect((await ui.find({ type: 'Code' }))?.props.wrap).toBe('truncate-end')
       const box = findKey((await ui.drawn()) as Node, 'preview')
       expect(box !== undefined && typeof box !== 'string' ? box.props?.overflow : undefined).toBe('hidden')
-      for (const k of ['a', 'o', 'm']) expect(await ui.find({ key: `key-${k}` })).toBeDefined()
+      for (const k of ['a', 'o']) expect(await ui.find({ key: `key-${k}` })).toBeDefined()
+      expect(await ui.find({ key: 'key-m' })).toBeUndefined()
       await ui.press({ key: 'back' })
       await ui.unmount()
     }
@@ -1075,7 +1146,8 @@ test('the Files and preview hints keep every key within 24, 40, 80 and 120 colum
       await ui.press({ key: 'row-src/api/user.ts' })
       const preview = await hintLineOf(ui)
       expect(preview.length).toBeLessThanOrEqual(width - 1)
-      for (const k of ['a', 'o', 'm']) expect(await ui.find({ key: `key-${k}` })).toBeDefined()
+      for (const k of ['a', 'o']) expect(await ui.find({ key: `key-${k}` })).toBeDefined()
+      expect(await ui.find({ key: 'key-m' })).toBeUndefined()
       await ui.press({ key: 'back' })
       await ui.unmount()
     }

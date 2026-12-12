@@ -117,6 +117,7 @@ async function world($: { classic: { CwdChanged: (e: { old_cwd: string; new_cwd:
     if (has('diff', '--numstat', '--cached')) return res(0, '4\t1\tsrc/index.ts\0')
     if (has('diff', '--numstat')) return res(0, '12\t3\tsrc/api/user.ts\0')
     if (has('diff', '--', 'src/api/user.ts')) return res(0, userDiff(r))
+    if (has('diff', '--cached', '--', 'old.ts', 'new.ts')) return res(0, 'diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts\n')
     if (has('pull', '--ff-only') && r.diverged) return res(128, '', 'hint: Diverging branches can\'t be fast-forwarded\nfatal: Not possible to fast-forward, aborting.')
     if (argv.includes('push') && r.pushFails) return res(128, '', `${r.pushFails}\nfatal: Could not read from remote repository.`)
     if (has('ls-files')) return res(0, '')
@@ -167,7 +168,7 @@ async function world($: { classic: { CwdChanged: (e: { old_cwd: string; new_cwd:
     calls.toasts.push(e.text)
     return { value: undefined }
   })
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   on('classic.CwdChanged', () => ({}))
   await $.classic.CwdChanged({ old_cwd: '/work', new_cwd: r.root })
   return calls
@@ -400,12 +401,13 @@ test('a failed recovery root check retains the question and never fills or repla
   await ui.unmount()
 })
 
-test('missing review on a Commit and Push push retains its existing Push failure label', async ($, on) => {
+test('missing review on push reports the completed commit and clears its draft', async ($, on) => {
   const calls = await world($, on, repo({ hooks: true, denial: { channel: 'deny', text: NO_REVIEW(), step: 'push' } }))
   const ui = await gitPane($, 'terminal')
   await chooseMode(ui, 'commit-push')
   await ui.input({ key: 'message', text: 'feat: update', kind: 'submit' })
-  expect(calls.toasts.at(-1)).toBe('Push failed: Claude auto mode could not review this Git operation.')
+  expect(calls.toasts.at(-1)).toBe('Committed. Push failed: Claude auto mode could not review this Git operation.')
+  expect((await ui.find({ type: 'Input', key: 'message' }))?.props.value).toBe('')
   expect(calls.tools).toHaveLength(2)
   expect(await ui.find({ key: 'sync-review-ask' })).toBeUndefined()
   await ui.unmount()
@@ -720,6 +722,23 @@ test('a commit the shell moved to the background keeps the message and says so',
   await ui.unmount()
 })
 
+test('committing from a nested project confirms outside paths again after the plan changes', async ($, on) => {
+  const r = repo({ records: [CHANGED_USER, STAGED_INDEX.replace('src/index.ts', 'outside.ts')] })
+  const calls = await world($, on, r)
+  await $.classic.CwdChanged({ old_cwd: ROOT, new_cwd: ROOT + '/src' })
+  const ui = await gitPane($, 'terminal')
+  await ui.input({ key: 'message', text: 'feat: nested', kind: 'submit' })
+  expect(await ui.find({ type: 'Text', text: /1 outside folder.*outside.ts/ })).toBeDefined()
+  expect(gitRuns(calls, 'add')).toHaveLength(0)
+  r.records.push(STAGED_INDEX.replace('src/index.ts', 'another.ts'))
+  await ui.press({ key: 'scope-commit' })
+  expect(await ui.find({ type: 'Text', text: /2 outside folder/ })).toBeDefined()
+  expect(gitRuns(calls, 'commit')).toHaveLength(0)
+  await ui.press({ key: 'scope-commit' })
+  expect(gitRuns(calls, 'commit', 'feat: nested')).toHaveLength(1)
+  await ui.unmount()
+})
+
 test('the sensitive check reads a fresh snapshot, and Commit anyway covers only what was shown', async ($, on) => {
   const r = repo({ records: [CHANGED_USER] })
   const calls = await world($, on, r)
@@ -947,6 +966,32 @@ test('short panes keep the selected change in view and the bare hint', async ($,
 })
 
 const CONFLICT = `u UU N... 100644 100644 100644 100644 ${H} ${H} ${H} src/app.ts`
+
+test('an unresolved file explains why Discard is unavailable and has a conflict notice', async ($, on) => {
+  const calls = await world($, on, repo({ records: [CONFLICT] }))
+  for (const surface of SURFACES) {
+    const ui = await gitPane($, surface)
+    expect(await ui.find({ key: 'discard-all' })).toBeUndefined()
+    await $.ui.focus({ component: 'Pane', requestId: 'jei', plugin: 'jei', element: 'change-src/app.ts', origin: { kind: 'person' } } as never)
+    await ui.press({ key: 'key-d' })
+    expect(calls.toasts.at(-1)).toContain('Resolve conflicts')
+    expect(await ui.find({ key: 'confirm-discard' })).toBeUndefined()
+    await ui.press({ key: 'change-src/app.ts' })
+    expect(await ui.find({ type: 'Text', text: /Unresolved conflict/ })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('pure rename diff and Unstage all use both names', async ($, on) => {
+  const calls = await world($, on, repo({ records: [`2 R. N... 100644 100644 100644 ${H} ${H} R100 new.ts\0old.ts`] }))
+  const ui = await gitPane($, 'terminal')
+  await ui.press({ key: 'staged-new.ts' })
+  expect(await ui.find({ type: 'Text', text: /old.ts → new.ts/ })).toBeDefined()
+  await ui.press({ key: 'diff-title' })
+  await ui.press({ key: 'unstage-all' })
+  expect(gitRuns(calls, 'restore', '--staged', 'new.ts', 'old.ts')).toHaveLength(1)
+  await ui.unmount()
+})
 
 test('a merge conflict stops the commit with a toast and runs nothing', async ($, on) => {
   const calls = await world($, on, repo({ records: [CONFLICT, CHANGED_USER] }))

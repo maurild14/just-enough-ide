@@ -97,6 +97,30 @@ export function fitEnd(raw: string, width: number, ellipsis = '…'): string {
   return takeStart(s, width - ew) + ellipsis
 }
 
+/** Keep a UTF-16 match range in view, preserving surrounding context when the line overflows. */
+export function fitRange(raw: string, width: number, range?: readonly [number, number]): string {
+  if (!range || width < 3 || range[0] <= 0 || range[0] > raw.length) return fitEnd(raw, width)
+  const [start, end] = range
+  const before = raw.slice(0, start)
+  const beforeWidth = cellWidth(before)
+  const hitWidth = cellWidth(raw.slice(start, end))
+  const afterWidth = cellWidth(raw.slice(end))
+  if (beforeWidth + hitWidth + afterWidth <= width) return printable(raw)
+  // Budget an ellipsis on each clipped edge. Skip whole code points, including combining marks.
+  const spare = Math.max(0, width - hitWidth - 1)
+  const left = Math.max(Math.floor((spare - 1) / 2), spare - afterWidth)
+  let skip = beforeWidth - left
+  if (skip <= 1) return fitEnd(raw, width)
+  let offset = 0
+  for (const ch of before) {
+    const cells = cpWidth(ch.codePointAt(0)!)
+    if (skip <= 0 && cells) break
+    skip -= cells
+    offset += ch.length
+  }
+  return '…' + fitEnd(raw.slice(offset), width - 1)
+}
+
 /**
  * Path with a middle ellipsis that keeps the whole file name (`src/…/user.ts`).
  * When the name alone does not fit, the name gets an end ellipsis that keeps

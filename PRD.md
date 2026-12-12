@@ -207,7 +207,7 @@ Resolved filesystem metadata must retain exact component identity. Static Window
 
 **Keys:** `↑/↓` move · `enter` expand/collapse or preview · `s` or `f` filename search · `a` mention · `o` open · `n` new · `r` rename · `m` move · `d` delete · `h` toggle hidden · `q` back. OpenCode also accepts Esc; Claude Code reserves it for the prompt. A visible Back control returns a preview to its retained list/filter. Back from the filtered Files list clears the filter and restores its unfiltered origin; Cancel only leaves editing.
 
-**Build:** list lazily (load a folder on expand, cap 2,000 entries per folder with a "show more" row). Git status from `git status --porcelain=v2 -z` (single call, parsed once in `core/`). Refresh on the host's file-changed events, after write tools and after shell commands (debounced ~300 ms).
+**Build:** list lazily (load a folder on expand, show up to 500 entries per folder and let the overflow row focus filename search). Git status from `git status --porcelain=v2 -z` (single call, parsed once in `core/`). Refresh on the host's file-changed events, after write tools and after shell commands (debounced ~300 ms).
 
 File ops live in pure `core/fsops.ts` as validation/evidence, plans, argv/env and postcondition checks (ADR 0028). n takes one name; a single trailing `/` creates a folder. Its parent is the selected folder, the selected file's parent, or root without a selection. r takes one basename in the same parent. m takes an exact project-root-relative destination including its basename. Existing targets of any kind and missing parents refuse. Legal ordinary whitespace is preserved; absolute/traversal/control/platform aliases refuse before normalization. d always shows `Delete file?` or `Delete recursively?`, the source path and `Delete` / `Cancel`.
 
@@ -222,18 +222,20 @@ Completion publication checks captured root/owner on each state retry, including
 
 Tab 2 is Search; Symbols is removed entirely (ADR 0027). Content search is literal and case-insensitive, submitted with Enter. The outlined query field has separate Cancel and Clear controls. Include/exclude globs, result grouping, one/all hand-off, Quick Open, reviewed exact-text replacement and changed-file refusal remain available. Search remains case-insensitive; Replace changes only literal text matching the query exactly, including case. Other case variants show `case-differs`, alongside eligible edits in the same file and after one/all application. Case, regex and word controls and shortcuts are removed.
 
-Results stream from the existing bounded ripgrep service, with the verified Git grep fallback when needed. Search retains at most 2,000 result lines and an estimated 16 MiB. Replacement requires complete bounded review and fresh UTF-8 byte comparison before writes (ADR 0023). Arrow navigation keeps the selected result visible; Up from the first result focuses the query for editing, and Down from the query returns to the retained result without skipping it. Preview and Back retain its exact selection. Clear stays in Search; b returns to Files.
+Results stream from the existing bounded ripgrep service, with the verified Git grep fallback when needed. Search retains at most 2,000 result lines and an estimated 16 MiB. Replacement requires complete bounded review and fresh UTF-8 byte comparison before writes (ADR 0023). Arrow navigation keeps the selected result visible; Up from the first result focuses the query for editing, and Down from the query returns to the retained result without skipping it. Preview and Back retain its exact selection. Cancel restores the submitted query or filters. Clear empties only the active field, with the other search mode intact. Clearing the content query refocuses it. Back from Quick Open preview resolves the chosen path after recent files reorder. Quote whitespace in mentions. Use the same clamped line in the preview and editor.
+
+A replacement review shows the actual change, including on long lines. A compact pane pins the exact literal edit or asks for more room before applying. Ask lists pending edits only. Identical replacements leave the file untouched. Preserve UTF-8 byte-order marks, CRLF and final line endings. See ADR 0032. The b key returns to Files.
 
 ### 6.3 Filename search in Files
 
-An accent outline above the project name contains the filename query. s or f focuses it. Every input change updates results without Enter; basename prefixes rank first, then existing fuzzy path matches. An empty query shows the tree. The first arrow leaves editing on the highlighted result; subsequent arrows navigate results. Enter previews. Back from preview retains query and result selection. Clear and Back from the filtered list restore the original tree selection and expansion; Cancel only leaves editing. Cancel/Clear remain part of each field's editor while focused, preserving their layout until activation. Cancel and focus moving to tabs or rows restore tab shortcuts; Search Clear refocuses its query. All controls fit at 24/40/80/120 columns and compact heights. See ADR 0026.
+An accent outline above the project name contains the filename query. s or f focuses it. Every input change updates results without Enter; basename prefixes rank first, then existing fuzzy path matches. An empty query shows the tree. A filter with no results has no file target. After a refresh, actions use a visible entry. Opening an explicit path clears an obstructing filter. The first arrow leaves editing on the highlighted result; subsequent arrows navigate results. Enter previews. Back from preview retains query and result selection. Clear and Back from the filtered list restore the original tree selection and expansion; Cancel only leaves editing. Cancel/Clear remain part of each field's editor while focused, preserving their layout until activation. Cancel and focus moving to tabs or rows restore tab shortcuts; Search Clear refocuses its query. All controls fit at 24/40/80/120 columns and compact heights. See ADR 0026.
 
 ### 6.4 Git tab (Source Control, like VS Code)
 
 Mirrors VS Code's Source Control panel, top to bottom.
 
 **Repository row**
-- Repo name, current branch with `*` when dirty, ahead/behind counts (`↓2 ↑1`), and a **Sync** action (pull, then push). Detached HEAD and no-upstream states are shown plainly.
+- Repo name, current branch with `*` when dirty, ahead/behind counts (`↓2 ↑1`), and a **Sync** action. With an upstream, Sync fetches and rechecks the branch before deciding whether to pull or push. Detached HEAD and no-upstream states are shown plainly.
 - Sync follows the user's own git config (`pull.rebase`, `pull.ff`). With no config and a diverged branch, it uses `--ff-only`; if that fails it stops and offers: merge, rebase, or ask the agent. It never creates a merge commit the user did not choose.
 - If the folder is not a repo: "Initialize repository" action.
 
@@ -254,9 +256,9 @@ Mirrors VS Code's Source Control panel, top to bottom.
 
 **Changes**
 - Message field ("Message (enter to commit on "main")") with **✦ Generate**: builds a Conventional Commits message from the staged diff (or the full diff when nothing is staged) with a small model (Claude Code: `$.model.complete`, default Haiku; OpenCode: `client.generate.text`, the model the user picks in `commitModel` or OpenCode's default; both configurable). The user can always edit it before committing.
-- **Commit** button with three modes: Commit, Commit & Push, Commit (amend). Claude Code cycles Only → & Push → Amend through a separate Button, keeping arrows available for Graph and working changes; OpenCode uses its native modal chooser. Selecting a mode never commits. When nothing is staged, Commit stages everything first (VS Code's default "smart commit", option to turn off). See ADR 0024.
+- **Commit** button with three modes: Commit, Commit & Push, Commit (amend). Claude Code cycles Only → & Push → Amend through a separate Button, keeping arrows available for Graph and working changes; OpenCode uses its native modal chooser. Selecting a mode never commits. With nothing staged, smart commit stages all repository changes unless disabled or amending. A nested project needs explicit approval for paths outside its folder. A failed push after a successful commit leaves the commit intact and consumes the submitted draft. See ADRs 0024 and 0032.
 - Two groups, **Staged** and **Changes**, each file with status letter, folder and +/−.
-- Per file: open diff, stage/unstage, discard (confirmed). Per group: stage all, unstage all, discard all (confirmed).
+- Per file: open diff, stage/unstage, discard (confirmed). Per group: stage all, unstage all, discard all (confirmed). Unstage both names for renames. Before the first commit, unstage preserves the files on disk. Explain conflicts and intent-to-add entries before any discard confirmation. OpenCode shows outside-folder changes as read-only and refuses group mutations spanning folders.
 
 **Branches**
 - Local and remote branches, current one marked, ahead/behind per branch.
@@ -287,7 +289,7 @@ Same keys on both hosts. Claude Code: `userConfig` in `plugin.json`, where on/of
 | `glyphs` | `auto` \| `nerd` \| `plain` | `auto` | Icon set |
 | `editorCommand` | string | `""` | Command to open files, `{path}` and `{line}` placeholders; empty = system default |
 | `commitModel` | string | `""` | Model for ✦ Generate; empty = host default (Haiku on Claude Code, the configured small model on OpenCode) |
-| `smartCommit` | boolean | `true` | Commit with nothing staged stages everything |
+| `smartCommit` | boolean | `true` | Stage all repository changes when the index is empty, with approval for paths outside the open folder |
 | `graphLimit` | number | `200` | Commits loaded per page in the Graph |
 
 ---
@@ -459,6 +461,6 @@ Later candidates (not committed): Problems panel (tsc/eslint per file), Test Exp
 - npm package name `opencode-jei`; Bun as the dev toolchain; release-please + npm trusted publishing.
 - Claude Code surfaces: terminal first-class; Desktop app must render and work by click, polish best effort; VS Code/mobile out.
 - Minimum Claude Code 2.1.302; minimum OpenCode 2.0.32.
-- Sync follows the user's pull config; otherwise `--ff-only`, and on divergence it asks (merge / rebase / ask the agent).
+- Explicit Sync refreshes tracking information first and follows the user's pull config; otherwise `--ff-only`, and on divergence it asks (merge / rebase / ask the agent).
 - Search stays literal and case-insensitive. Replace edits only exact literal text including case; `case-differs` skips stay visible without dropping eligible edits. Non-UTF-8/binary and stale files remain refused.
 - OpenCode 0.3 Search and replacement state is scoped by explicit sessionID plus the server-owned project root. Stored reviewed plans validate the entire selected subset before writes; partial operational failures return known written/skipped paths and an optional error. TUI wire-path checks are lexical; native platform/realpath checks stay server-side. See ADR 0022.

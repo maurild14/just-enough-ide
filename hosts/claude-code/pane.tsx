@@ -66,6 +66,7 @@ export function hintItems(view: View, width: number, actions: readonly FilesActi
   const all: HintItem[] = []
   for (const k of KEYS[view]) {
     if (k.key === 'esc') continue
+    if (k.action === 'apply-file' && !actions.length) continue
     const keyText = k.key === 'up' || k.key === 'down' ? '↑↓' : k.key
     if (all.some((i) => i.keyText === keyText)) continue
     if (/^[a-z0-9]$/.test(k.key)) {

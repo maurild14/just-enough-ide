@@ -60,8 +60,11 @@ export function Pane(props: { input: PanelInput; ctx: Context; api: RpcClient<ty
   const [revision, setRevision] = createSignal(0)
   const quickCacheScopes = new Set<string>()
   let filesAction: (action: string) => void = () => {}
+  const [filesEnabled, setFilesEnabled] = createSignal<(action: string) => boolean>(() => true)
+  const filesKeys = () => KEYS[currentView(state())].filter(key => filesEnabled()(key.action))
   let gitAction: (action: string) => void = () => {}
   let searchAction: (action: string) => void = () => {}
+  const [searchEnabled, setSearchEnabled] = createSignal<(action: string) => boolean>(() => true)
   const [editingAction, setEditingAction] = createSignal<() => boolean>(() => false)
   const editing = () => editingAction()()
   const dimensions = useTerminalDimensions()
@@ -80,6 +83,8 @@ export function Pane(props: { input: PanelInput; ctx: Context; api: RpcClient<ty
     const next = reducePane(state(), action)
     setState(next)
     update((draft) => { draft.panes[props.input.sessionID] = next })
+    // An external Git operation can update the index without a host file event.
+    if (action.type === 'tab' && action.tab === 'git') void refreshAfterChange()
   }
   const refresh = latest(async () => readState(await props.api.state({})))
   async function refetch() {
@@ -132,7 +137,7 @@ export function Pane(props: { input: PanelInput; ctx: Context; api: RpcClient<ty
     enabled: props.input.focused,
     commands: [
       ...Object.entries(TAB_KEYS).map(([key, tab]) => ({ bind: key, title: TAB_NAMES[tab], enabled: () => !editing(), run: () => { dispatch({ type: 'tab', tab }) } })),
-      ...KEYS[currentView(state())].map(({ key, action, label }) => ({ bind: key, title: label, run: () => {
+      ...(isFiles() ? filesKeys() : KEYS[currentView(state())]).map(({ key, action, label }) => ({ bind: key, title: label, run: () => {
         if (action === 'back') back()
         else activeAction(action)
       }, enabled: () => !editing() || key === 'esc' && action === 'back' || ['move-up', 'move-down', ...(state().tab === 'files' ? ['activate'] : [])].includes(action) })),
@@ -142,6 +147,8 @@ export function Pane(props: { input: PanelInput; ctx: Context; api: RpcClient<ty
   const showHints = () => height() >= (currentView(state()) === 'files' || currentView(state()) === 'files.preview' ? 10 : 5)
   const bodyHeight = () => Math.max(0, height() - (height() >= 3 ? 1 : 0) - (height() >= 8 ? 1 : 0) - (showHints() ? 1 : 0) - (showBack() ? 1 : 0))
   const hints = () => {
+    if (state().tab === 'search' && !isFiles()) return hintLine(currentView(state()), width(), KEYS[currentView(state())].filter(key => searchEnabled()(key.action)))
+    if (isFiles()) return hintLine(currentView(state()), width(), filesKeys())
     const selected = state().selected.git ?? ''
     const history = /^(graph-|group-graph$|commit-file-|checkout-|revert-|web-)/.test(selected)
     const commit = /^graph-[0-9a-f]{40}$/.test(selected)
@@ -169,7 +176,7 @@ export function Pane(props: { input: PanelInput; ctx: Context; api: RpcClient<ty
         refresh={async () => { await refreshAfterChange(); if (error()) throw new Error(error()) }}
         state={state()} dispatch={dispatch} activity={activity()} now={now()} revision={revision()} width={width()}
         height={bodyHeight()} header={height() >= 6}
-        focused={props.input.focused} bind={(run, isEditing) => { filesAction = run; setEditingAction(() => isEditing) }} />
+        focused={props.input.focused} bind={(run, isEditing, enabled) => { filesAction = run; setEditingAction(() => isEditing); setFilesEnabled(() => enabled) }} />
     }>
       <Show when={state().tab !== 'git' || !snapshot() || error()} fallback={
         <Git ctx={props.ctx} api={props.api} sessionID={props.input.sessionID} cwd={snapshot()!.cwd} git={snapshot()!.git}
@@ -177,7 +184,7 @@ export function Pane(props: { input: PanelInput; ctx: Context; api: RpcClient<ty
           height={bodyHeight()} header={height() >= 6}
           focused={props.input.focused} bind={(run, isEditing) => { gitAction = run; setEditingAction(() => isEditing) }} />
       }>
-      <Search quickCacheScopes={quickCacheScopes} refresh={refreshAfterChange} ctx={props.ctx} api={props.api} sessionID={props.input.sessionID} cwd={snapshot()!.cwd} state={state()} dispatch={dispatch} activity={activity()} revision={revision()} width={width()} height={bodyHeight()} header={height() >= 6} focused={props.input.focused} bind={(run, isEditing) => { searchAction = run; setEditingAction(() => isEditing) }} />
+      <Search quickCacheScopes={quickCacheScopes} refresh={refreshAfterChange} ctx={props.ctx} api={props.api} sessionID={props.input.sessionID} cwd={snapshot()!.cwd} state={state()} dispatch={dispatch} activity={activity()} revision={revision()} width={width()} height={bodyHeight()} header={height() >= 6} focused={props.input.focused} bind={(run, isEditing, enabled) => { searchAction = run; setEditingAction(() => isEditing); setSearchEnabled(() => enabled) }} />
       </Show>
     </Show>}</Show>
     </Show>

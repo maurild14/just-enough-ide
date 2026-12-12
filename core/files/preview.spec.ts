@@ -1,7 +1,18 @@
 import { describe, expect, test } from 'bun:test'
-import { languageOf, PREVIEW_MAX_BYTES, previewKind } from './preview.ts'
+import { languageOf, PREVIEW_MAX_BYTES, previewKind, previewLine, sourceLines } from './preview.ts'
 
 const text = new TextEncoder().encode('hello')
+
+test('preview markers ignore one trailing terminator and clamp to the last real row', () => {
+  for (const end of ['', '\n', '\r\n']) {
+    const lines = sourceLines('one\r\ntwo' + end)
+    expect(lines).toEqual(['one', 'two'])
+    expect(previewLine(99, lines.length)).toBe(2)
+  }
+  expect(sourceLines('one\n\n')).toEqual(['one', ''])
+  expect(previewLine(undefined, 2)).toBeUndefined()
+  expect(previewLine(99, 0)).toBeUndefined()
+})
 
 describe('previewKind', () => {
   test('kinds', () => {

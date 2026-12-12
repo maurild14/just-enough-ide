@@ -48,6 +48,12 @@ test('preview keeps its originating tab and back returns there', () => {
   expect(t.stack).toEqual(['git', 'git.diff'])
 })
 
+test('a marked source range belongs only to its preview', () => {
+  const state = reducePane(initialPane('search'), { type: 'preview', rel: 'a.ts', line: 4, range: [100, 104] })
+  expect(state.preview?.range).toEqual([100, 104])
+  expect(reducePane(state, { type: 'back' }).preview).toBeUndefined()
+})
+
 test('recent previews deduplicate and retain the last 50 across navigation', () => {
   let state = initialPane('search')
   for (let i = 0; i < 55; i++) state = reducePane(state, { type: 'preview', rel: `${i}.ts` })

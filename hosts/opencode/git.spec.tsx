@@ -66,6 +66,20 @@ function fixture(options: Record<string, unknown> = {}) {
   }
 }
 
+test('selecting Git by click or key refreshes external changes even without a watcher event', async () => {
+  const f = fixture(), r = await f.mount()
+  const tab = r.captureCharFrame().split('\n')[0]!.indexOf('3 Git')
+  expect(tab).toBeGreaterThan(0)
+  f.setGit(repo([entry('renamed.ts', 'added', null)]))
+  await r.mockMouse.click(tab + 1, 0); await r.flush()
+  expect(r.captureCharFrame()).toContain('renamed.ts')
+  expect(r.captureCharFrame()).not.toContain('staged.ts')
+  f.setGit(repo([entry('later.ts')]))
+  f.key('3'); await r.flush()
+  expect(r.captureCharFrame()).toContain('later.ts')
+  expect(r.captureCharFrame()).not.toContain('renamed.ts')
+})
+
 test('Git offers initialization outside a repository and immediately reloads after init', async () => {
   const f = fixture(); f.setGit({ root: null }); const r = await f.mount()
   expect(r.captureCharFrame()).toContain('This folder is not a git repository.')
@@ -136,6 +150,75 @@ test('generation fills the native message input, c picks the commit mode, input 
   expect(f.calls.at(-1)?.method).toBe('state')
 })
 
+for (const staged of [false, true]) test(`nested project shows and confirms the whole commit scope (staged: ${staged})`, async () => {
+  const f = fixture()
+  const git = repo([entry('src/app.ts'), entry('outside.ts', staged ? 'modified' : null, staged ? null : 'modified')])
+  const scope = { root: git.root, prefix: 'src', head: 'main', oid: 'abc1234', smart: !staged, paths: staged ? ['outside.ts'] : ['outside.ts', 'src/app.ts'] }
+  f.handlers.state = async () => ({ cwd: '/acme-app/src', options: parseOptions({ defaultTab: 'git' }), git, activity: {} })
+  f.handlers.commitPlan = async () => ({ steps: [], sensitive: [], viaAgentShell: false, scope })
+  const r = await f.mount(100)
+  expect(r.captureCharFrame()).toContain('Outside outside.ts')
+  expect(r.captureCharFrame().includes('Nothing staged.')).toBe(!staged)
+  f.key(staged ? 'u' : 's'); await r.flush()
+  expect(f.calls.some(c => c.method === 'unstage' || c.method === 'stage')).toBe(false)
+  f.key('g'); await r.flush()
+  const input = r.renderer.root.findDescendantById('git-message') as InputRenderable
+  input.submit(); await r.flush()
+  expect(f.confirms.at(-1).message).toContain('1 outside this folder')
+  expect(f.confirms.at(-1).message).toContain('outside.ts')
+  expect(f.confirms.at(-1).message.includes('src/app.ts')).toBe(!staged)
+  expect(f.calls.some(c => c.method === 'commit')).toBe(false)
+  expect(input.value).toBe('feat: update app')
+  f.confirm(true)
+  input.submit(); await r.flush()
+  expect(f.calls.filter(c => c.method === 'commitPlan')).toHaveLength(3)
+  expect(f.calls.find(c => c.method === 'commit')?.input.approvedScope).toEqual(scope)
+  expect(input.value).toBe('')
+})
+
+test('a replan after approval cannot silently change from staged files to Smart Commit', async () => {
+  const f = fixture()
+  const git = repo([entry('src/app.ts'), entry('other.ts', 'added', null)])
+  const scope = { root: git.root, prefix: 'src', head: 'main', oid: 'abc1234', smart: false, paths: ['other.ts'] }
+  const changed = { ...scope, smart: true, paths: ['other.ts', 'src/app.ts'] }
+  f.handlers.state = async () => ({ cwd: '/acme-app/src', options: parseOptions({ defaultTab: 'git' }), git, activity: {} })
+  f.handlers.commitPlan = async () => ({ sensitive: [], scope: f.confirms.length ? changed : scope })
+  f.handlers.confirm = async () => f.confirms.length === 1
+  const r = await f.mount()
+  f.key('g'); await r.flush()
+  const input = r.renderer.root.findDescendantById('git-message') as InputRenderable
+  input.submit(); await r.flush()
+  expect(f.confirms).toHaveLength(2)
+  expect(f.confirms[1].message).toContain('Stage and commit all')
+  expect(f.calls.some(c => c.method === 'commit')).toBe(false)
+  expect(f.calls.at(-1)?.method).toBe('state')
+  expect(input.value).toBe('feat: update app')
+})
+
+test('a failed push consumes only the committed draft and reports the partial success', async () => {
+  const f = fixture()
+  f.handlers.commit = async () => ({ pushError: 'fatal: no remote' })
+  const r = await f.mount()
+  f.key('g'); await r.flush(); f.choose('commit-push'); f.key('c'); await r.flush()
+  const input = r.renderer.root.findDescendantById('git-message') as InputRenderable
+  input.submit(); await r.flush()
+  expect(input.value).toBe('')
+  expect(f.notices.at(-1).message).toBe('Committed. Push failed: fatal: no remote')
+  expect(f.calls.filter(c => c.method === 'commit')).toHaveLength(1)
+})
+
+for (const [status, reason] of [['conflicted', 'Resolve conflicts'], ['added', 'intent-to-add']] as const) test(`Discard refuses ${status} before confirmation`, async () => {
+  const f = fixture()
+  f.setGit(repo([entry('a.ts', null, status)]))
+  const r = await f.mount()
+  expect(r.captureCharFrame()).not.toContain('Discard all')
+  f.key('d'); await r.flush()
+  f.key('down'); f.key('d'); await r.flush()
+  expect(f.confirms).toHaveLength(0)
+  expect(f.notices.at(-1).message).toContain(reason)
+  expect(f.calls.some(c => c.method === 'discard')).toBe(false)
+})
+
 test('sensitive paths require approval, cancel preserves the message, and duplicate submits cannot commit twice', async () => {
   const f = fixture(); const r = await f.mount()
   f.handlers.commitPlan = async () => ({ steps: [], sensitive: ['.env', 'keys/id_rsa'], viaAgentShell: true })
@@ -159,6 +242,7 @@ test('sync divergence offers Merge/Rebase/Ask, supports cancel, and sends editab
   f.key('e'); await r.flush()
   expect(f.selects.at(-1).options.map((o: any) => o.title)).toEqual(['Merge', 'Rebase', 'Ask OpenCode'])
   expect(f.calls.filter((c) => c.method === 'sync')).toHaveLength(1)
+  expect(f.calls.at(-1)?.method).toBe('state')
   for (const choice of ['merge', 'rebase']) {
     f.choose(choice); f.key('e'); await r.flush()
     expect(f.calls.filter((c) => c.method === 'sync').at(-1)?.input).toEqual({ choice })
@@ -215,6 +299,9 @@ test('Git and diff preserve selection, wrapped content and message editing at ev
 
 for (const [label, response, notice] of [
   ['empty', { file: null, truncated: false }, 'No changes.'],
+  ['conflict', { file: { ...diff().file, change: 'conflict', hunks: [] }, truncated: false }, 'Unresolved conflict.'],
+  ['empty addition', { file: { ...diff().file, change: 'new', hunks: [] }, truncated: false }, 'New empty file.'],
+  ['rename', { file: { ...diff().file, origPath: 'old.ts', hunks: [] }, truncated: false }, 'old.ts → src/app.ts'],
   ['binary', { file: { ...diff().file, binary: true, hunks: [] }, truncated: false }, 'Binary file. Press o'],
   ['malformed', { file: { hunks: 'bad' }, truncated: false }, "Can't show this diff"],
   ['truncated', { ...diff(), truncated: true }, 'Diff truncated at 5,000'],

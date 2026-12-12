@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cleanup, FakeHost, makeRepo, makeTemp, writeFiles } from '../../test/fake-host.ts'
 import type { Host, RunOptions, Stream } from '../host.ts'
@@ -41,11 +41,20 @@ test('real rg Search remains case-insensitive while replacement plans and applie
   expect((await search(host, root, q, m => matches.push(m)).done).error).toBeNull()
   expect(matches.reduce((n, m) => n + m.ranges.length, 0)).toBe(7)
   const plan = await buildReplacePlan(host, root, q, 'account')
-  expect(plan.files).toEqual([{ rel: 'mixed.txt', before: 'user User USER\nUser\nuser\n', after: 'account User USER\nUser\naccount\n', count: 2 }])
+  expect(plan.files).toEqual([{ rel: 'mixed.txt', before: 'user User USER\nUser\nuser\n', after: 'account User USER\nUser\naccount\n', count: 2, lines: [1, 3] }])
   expect(plan.skipped.sort((a, b) => a.rel.localeCompare(b.rel))).toEqual([{ rel: 'mixed.txt', reason: 'case-differs' }, { rel: 'omitted.txt', reason: 'case-differs' }])
   expect(await applyReplace(host, root, plan.files)).toEqual({ written: ['mixed.txt'], skipped: [] })
   expect(await host.readText(join(root, 'mixed.txt'))).toBe('account User USER\nUser\naccount\n')
   expect(await host.readText(join(root, 'omitted.txt'))).toBe('User USER\n')
+})
+test('a case variant cannot mask overlapping exact literals in complete rg lines', async () => {
+  const repo = await makeRepo({ 'repeat.txt': 'Aaa\nAaAa\naaaa\nAaaaa\n' })
+  const q = { ...query, text: 'aa', caseSensitive: false }
+  const plan = await buildReplacePlan(repo.host, repo.dir, q, 'XX')
+  expect(plan.files[0]).toMatchObject({ after: 'AXX\nAaAa\nXXXX\nAXXXX\n', count: 5, lines: [1, 3, 4] })
+  expect(plan.skipped).toEqual([{ rel: 'repeat.txt', reason: 'case-differs' }])
+  const fallback = await buildReplacePlan(new NoRg(), repo.dir, q, 'XX')
+  expect(fallback.files[0]?.after).toBe('Aaa\nAaAa\nXXaa\nAaaaa\n')
 })
 test('real rg streams Unicode+CRLF matches, regex errors and a bounded cap', async () => {
   const root = makeTemp()
@@ -355,6 +364,27 @@ test('replacement snapshot budget refuses the whole review while building it inc
   })(), done: Promise.resolve({ exitCode: 0, stderr: '' }), cancel() {} })
   await expect(buildReplacePlan(host, root, query, 'done')).rejects.toThrow('Replacement review exceeds 32 MiB. Narrow the search before replacing.')
   expect(reads).toBeLessThan(10)
+})
+
+test('real rg replacement preserves a UTF-8 BOM, CRLF, and a lone terminal CR byte', async () => {
+  const root = makeTemp(), host = new FakeHost()
+  const originals = { 'bom.txt': '\ufefftarget 😀 target\r\ntarget\r\n', 'last.txt': 'target\r' }
+  writeFiles(root, originals)
+  const plan = await buildReplacePlan(host, root, query, 'done')
+  expect(plan.skipped).toEqual([])
+  expect((await applyReplace(host, root, plan.files)).written.sort()).toEqual(Object.keys(originals))
+  for (const [rel, original] of Object.entries(originals)) {
+    expect(readFileSync(join(root, rel), 'utf8')).toBe(original.replaceAll('target', 'done'))
+  }
+})
+
+test('identical literal and expanded regex replacements never write or report changes', async () => {
+  const root = makeTemp(), host = new FakeHost()
+  writeFiles(root, { 'a.txt': 'target\n' })
+  host.writeText = async () => { throw new Error('No-op write') }
+  expect(await buildReplacePlan(host, root, query, 'target')).toEqual({ files: [], skipped: [] })
+  expect(await buildReplacePlan(host, root, { ...query, regex: true, text: '(target)' }, '$1')).toEqual({ files: [], skipped: [] })
+  expect(await applyReplace(host, root, [{ rel: 'a.txt', before: 'target\n', after: 'target\n', count: 1 }])).toEqual({ written: [], skipped: [] })
 })
 
 test('replacement apply compares complete bytes without depending on host text decoding', async () => {

@@ -1,6 +1,6 @@
 # JEI docs index
 
-> Purpose: the map of everything written down about JEI; start here · Status: current · Last reviewed: 2026-10-21
+> Purpose: the map of everything written down about JEI; start here · Status: current · Last reviewed: 2026-12-11
 
 These docs are JEI's persistent memory. `AGENTS.md` (identical to `CLAUDE.md`) is the short entry point; everything in depth lives here. If code and docs disagree, fix one of them in the same change. `bun run check:docs` verifies links, this index and the headers.
 
@@ -39,6 +39,7 @@ Every file starts with a `> Purpose … · Status: current|draft · Last reviewe
 | `docs/decisions/0028-safe-files-operations.md` | Literal Files mutations, canonical evidence, fixed PowerShell programs, server-owned plans and native confirmations. |
 | `docs/decisions/0029-canonical-path-identity.md` | Exact canonical metadata identity, lexical path separation and Windows sibling confinement. |
 | `docs/decisions/0031-visible-pane-and-gradient-activity.md` | Preserve the visible pane against automatic diffs and share a directional activity gradient. |
+| `docs/decisions/0032-review-and-selection.md` | Keep Files, Search and Git actions tied to visible selections and reviewed changes. |
 | `docs/plans/` | Implementation plans, one per body of work (`YYYY-MM-DD-slug.md`). Checkboxes in a plan are not a status tracker; `git log` is. |
 
 ## Keeping docs current

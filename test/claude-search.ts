@@ -20,7 +20,7 @@ export async function world($: Engine, on: On, projectRoot = ROOT) {
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({ value: settings.shown ? [{ id: 'jei', title: 'JEI', isShown: true, isFocused: false, isPlaced: true }] : [] }))
   on('ui.close', () => { settings.shown = false; return { value: undefined } })
-  on('ui.focus', (_$, e) => { focuses.push(e.element); return {} })
+  on('ui.focus', { plugin: '*' }, (_$, e) => { focuses.push(e.element); return {} })
   on('ui.toast', (_$, e) => { toasts.push(e.text); return { value: undefined } })
   on('prompt.fill', (_$, e) => { fills.push(e.text); fillInputs.push({ text: e.text, mode: e.mode }); return { isFilled: true, text: e.text, cursor: e.text.length } })
   const path = (p: string) => p.replaceAll('\\', '/').replace(/^[A-Za-z]:/, '').replace(/^\/\//, '/').replace(/\/$/, '')

@@ -1,6 +1,6 @@
 # Manual QA checklist
 
-> Purpose: the hand checks run on both hosts before every release, for what the test kits cannot see · Status: current · Last reviewed: 2026-10-21
+> Purpose: the hand checks run on both hosts before every release, for what the test kits cannot see · Status: current · Last reviewed: 2026-12-11
 
 The specs cover logic and rendered frames (`docs/testing.md`). They cannot see real paint, real terminals, a real agent or a real model. Before each release, run this list on **Claude Code** and on **OpenCode 2.0.32+**, on **Windows** and on **one of macOS or Linux**. Use a disposable copy of the sample repo `acme-app` (fictional authors, a bare repo as `origin`), never a real project. Load the working copy as described in `CONTRIBUTING.md` ("Running each host from the working copy").
 
@@ -114,3 +114,11 @@ The final fix-wave smoke verified source commit `6a9c5967a2e7aee346bcf6272d30e0b
 - [ ] Files: live filename results above the project name, basename prefixes first, accent border, typing/digit ownership, arrows across result windows, preview Back, Clear to the original expanded tree and Cancel leaving the query. Search tab 2: content queries on Enter, no case/regex/word controls, retained preview result and Clear staying on Search. Repeat at 24/40/80/120 columns and five rows; verify both hosts.
 
 - [ ] Historical commit/comparison diffs and Branches filter/new-branch editors use at least five total rows. Tested Files-only three/four-row behavior does not establish those views at extreme heights (ADR 0027).
+
+## Review and selection regressions
+
+- [ ] From a subfolder, stage an outside path in a disposable repository. Check the scope warning, cancel and verify HEAD and the index. Repeat with an empty index and smart commit enabled. Change the path set during approval and verify it needs review again.
+- [ ] Unstage a rename, then unstage an addition before the first commit. Check both the index and worktree. Check conflict, intent-to-add, empty-file and renamed-file notices.
+- [ ] Advance the tracked branch from a second local clone. Use Sync without a prior fetch. Simulate a push failure after a successful commit and check that the draft is consumed only once.
+- [ ] Cancel a changed query and a changed glob. Check Replace against the submitted query. Clear each field separately. Review long lines, shrink the pane to five rows, apply one file and verify remaining Ask locations. Repeat with an identical replacement.
+- [ ] Open a second Quick Open result twice using Back. Check a quoted mention, an out-of-range line in an editor, a filter with no results, a path opened while filtering, the overflow row and Markdown source mode.

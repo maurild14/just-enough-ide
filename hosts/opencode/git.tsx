@@ -1,7 +1,9 @@
 import type { RpcClient } from '@opencode/client'
 import type { Plugin } from '@opencode/plugin/tui'
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js'
-import type { CommitMode } from '../../core/git/commands.ts'
+import { discardRefusal, type CommitMode } from '../../core/git/commands.ts'
+import { commitPlan } from '../../core/git/service.ts'
+import { outsidePaths, readScope, sameScope, SCOPE_CHANGED, type CommitScope } from '../../core/git/scope.ts'
 import type { FileStatus, StatusEntry } from '../../core/git/status.ts'
 import { currentView, type PaneAction, type PaneState } from '../../core/pane.ts'
 import { cellWidth, fitEnd, fitPath, padEnd } from '../../core/shared/fit.ts'
@@ -14,7 +16,8 @@ import type { JeiRpc } from './rpc.ts'
 
 const STATUS: Record<FileStatus, string> = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R', untracked: 'U', conflicted: 'C', ignored: '' }
 type Group = 'staged' | 'changes'
-type Row = { id: string; path?: string; status?: FileStatus; group?: Group; added?: number | null; removed?: number | null; history?: HistoryRow }
+type Row = { id: string; path?: string; outside?: boolean; status?: FileStatus; group?: Group; added?: number | null; removed?: number | null; history?: HistoryRow }
+const OUTSIDE_NOTICE = 'Open the repository root to work with files outside this folder.'
 const MODES: readonly { value: CommitMode; title: string }[] = [
   { value: 'commit', title: 'Commit' }, { value: 'commit-push', title: 'Commit & Push' }, { value: 'amend', title: 'Commit (amend)' },
 ]
@@ -34,7 +37,8 @@ function readGit(raw: unknown, cwd: string) {
   const entries = status.entries.map((raw): StatusEntry => {
     const e = record(raw)
     if (typeof e.path !== 'string' || !e.path || insideRel(data.root as string, e.path) !== e.path || !validStatus(e.index) || !validStatus(e.worktree)) throw new Error('Invalid Git reply.')
-    return { path: e.path, index: e.index, worktree: e.worktree }
+    if (e.origPath !== undefined && (typeof e.origPath !== 'string' || !e.origPath || insideRel(data.root as string, e.origPath) !== e.origPath)) throw new Error('Invalid Git reply.')
+    return { path: e.path, index: e.index, worktree: e.worktree, origPath: e.origPath as string | undefined }
   })
   const counts = (raw: unknown) => new Map(Object.entries(record(raw)).map(([path, raw]) => {
     const c = record(raw)
@@ -72,14 +76,16 @@ export function Git(props: {
   const groups = createMemo(() => {
     const result: Record<Group, Row[]> = { staged: [], changes: [] }; const g = repo().value
     if (!g) return result
+    const prefix = insideRel(g.root, props.cwd)!
+    const outsideFolder = (path: string) => !!prefix && !path.startsWith(prefix + '/')
     for (const e of g.entries) {
-      const path = insideRel(props.cwd, joinPath(g.root, e.path))
-      if (path === null || !path) continue
       for (const group of ['staged', 'changes'] as const) {
         const status = group === 'staged' ? e.index : e.worktree
         if (!status || status === 'ignored' || group === 'staged' && status === 'conflicted') continue
+        const outside = outsideFolder(e.path) || status === 'renamed' && !!e.origPath && outsideFolder(e.origPath)
+        const path = outside ? e.path : prefix ? e.path.slice(prefix.length + 1) : e.path
         const c = (group === 'staged' ? g.staged : g.numstat).get(e.path)
-        result[group].push({ id: `${group}-${path}`, path, status, group, added: c?.added, removed: c?.removed })
+        result[group].push({ id: outside ? `outside-${group}-${path}` : `${group}-${path}`, path, outside, status, group, added: c?.added, removed: c?.removed })
       }
     }
     for (const rows of Object.values(result)) rows.sort((a, b) => a.path! < b.path! ? -1 : a.path! > b.path! ? 1 : 0)
@@ -127,9 +133,12 @@ export function Git(props: {
     } finally { update((d) => { d.busy = '' }) }
   }
   async function mutate(method: 'stage' | 'unstage' | 'discard', rows: Row[]) {
+    if (rows.some(row => row.outside)) { props.ctx.ui.toast.show({ message: OUTSIDE_NOTICE, variant: 'warning' }); return }
     const paths = rows.flatMap((r) => r.path === undefined ? [] : [r.path])
     if (!paths.length) return
     if (method === 'discard') {
+      const reason = discardRefusal(rows.map(r => r.status ?? null))
+      if (reason) { props.ctx.ui.toast.show({ message: reason, variant: 'warning' }); return }
       const deleted = rows.filter((r) => r.status === 'untracked').length
       const message = rows.length === 1 ? `${deleted ? 'Delete the untracked file' : 'Discard changes to'} ${paths[0]}?` : `Discard all changes (${paths.length} files${deleted ? `, ${deleted} untracked will be deleted` : ''})?`
       if (!await props.ctx.ui.dialog.confirm({ title: 'Discard changes', message, label: { confirm: 'Discard', cancel: 'Cancel' } })) return
@@ -141,8 +150,14 @@ export function Git(props: {
     const selectedMode = mode()
     const [, update] = draft()
     await perform('Commit', async () => {
-      async function approval(): Promise<readonly string[] | undefined> {
+      const shown = repo().value
+      if (!shown) return
+      const { root, branch, entries } = shown
+      const prefix = insideRel(root, props.cwd)
+      const visibleScope = prefix ? commitPlan({ ...shown, status: { branch, entries } }, { message: text, mode: selectedMode, smartCommit: props.smartCommit }, props.cwd).scope : undefined
+      async function approval() {
         let approved: readonly string[] = []
+        let approvedScope: CommitScope | undefined
         while (!stopped) {
           const plan = record(await props.api.commitPlan({ message: text, mode: selectedMode }))
           if (typeof plan.refusal === 'string') {
@@ -151,30 +166,56 @@ export function Git(props: {
           }
           if (!Array.isArray(plan.sensitive) || !plan.sensitive.every((p): p is string => typeof p === 'string')) throw new Error('Invalid Git reply.')
           if (stopped) return undefined
-          if (plan.sensitive.every((p) => approved.includes(p))) return approved
+          const scope = readScope(plan.scope)
+          if ((scope?.root ?? root) !== root || (scope?.prefix ?? '') !== prefix) throw new Error(SCOPE_CHANGED)
+          if (scope && !sameScope(scope, approvedScope)) {
+            const outside = outsidePaths(scope)
+            if (outside.length || approvedScope || !sameScope(scope, visibleScope)) {
+              const action = scope.smart ? 'Stage and commit all' : 'Commit only the staged'
+              const message = `${action} paths (${scope.paths.length}). ${outside.length} outside this folder.\n\n${scope.paths.map(p => JSON.stringify(p)).join('\n')}`
+              if (!await props.ctx.ui.dialog.confirm({ title: 'Review repository changes', message, label: { confirm: 'Commit these paths', cancel: 'Cancel' } })) return undefined
+              approvedScope = scope
+              continue
+            }
+            approvedScope = scope
+          }
+          if (plan.sensitive.every((p) => approved.includes(p))) return { approvedSensitive: approved, ...(approvedScope ? { approvedScope } : {}) }
           if (!await props.ctx.ui.dialog.confirm({ title: 'Sensitive files', message: `These files look sensitive:\n${plan.sensitive.join('\n')}`, label: { confirm: 'Commit anyway', cancel: 'Cancel' } })) return undefined
           approved = plan.sensitive
         }
       }
-      let approvedSensitive = await approval()
-      if (stopped || approvedSensitive === undefined) return
+      let committed = false
       try {
-        try { await props.api.commit({ message: text, mode: selectedMode, approvedSensitive }) }
+        let approved = await approval()
+        if (stopped || approved === undefined) return
+        let result
+        try { result = await props.api.commit({ message: text, mode: selectedMode, ...approved }) }
         catch (error) {
           if (!(error instanceof Error) || error.message !== 'Sensitive files require confirmation.') throw error
-          approvedSensitive = await approval()
-          if (stopped || approvedSensitive === undefined) return
-          await props.api.commit({ message: text, mode: selectedMode, approvedSensitive })
+          approved = await approval()
+          if (stopped || approved === undefined) return
+          result = await props.api.commit({ message: text, mode: selectedMode, ...approved })
         }
+        committed = true
         update((d) => { if (d.message.trim() === text) d.message = '' })
         if (!stopped) setEditing(false)
-      } finally { await props.refresh() }
+        const pushError = record(result).pushError
+        if (typeof pushError === 'string') props.ctx.ui.toast.show({ message: fitEnd(`Committed. Push failed: ${pushError}`, Math.max(24, Math.min(props.width, 256))), variant: 'warning' })
+      } finally {
+        try { await props.refresh() }
+        catch (error) {
+          if (!stopped) props.ctx.ui.toast.show({ message: `${committed ? 'Committed. ' : ''}Refresh failed: ${historyError(error)}`, variant: 'warning' })
+        }
+      }
     })
   }
   async function sync() {
     await perform('Sync', async () => {
       let result = record(await props.api.sync({}))
       if (result.ok === false && result.divergence === true) {
+        // Fetch already moved tracking refs, even if the user cancels reconciliation.
+        await props.refresh()
+        if (stopped) return
         const choice = await props.ctx.ui.dialog.select<'merge' | 'rebase' | 'ask'>({ title: 'Your branch and its upstream have diverged.', options: [
           { title: 'Merge', value: 'merge' }, { title: 'Rebase', value: 'rebase' }, { title: 'Ask OpenCode', value: 'ask' },
         ] })
@@ -248,7 +289,13 @@ export function Git(props: {
     return `${name}${fitEnd(branch, Math.max(8, inner() - cellWidth(name + tail) - (props.width >= 60 ? 5 : 0)))}${tail}`
   }
   const counts = (r: Row) => props.width >= 32 && natural(r.added) && natural(r.removed) ? `+${r.added} −${r.removed}` : ''
-  const actions = (r: Row) => !r.path && r.group && inner() >= 65 ? r.group === 'staged' ? 'Unstage all  ' : 'Stage all  Discard all  ' : ''
+  const canDiscardAll = () => !discardRefusal(groups().changes.map(r => r.status ?? null))
+  const actions = (r: Row) => !r.path && r.group && inner() >= 65 && !groups()[r.group].some(row => row.outside)
+    ? r.group === 'staged' ? 'Unstage all  ' : canDiscardAll() ? 'Stage all  Discard all  ' : 'Stage all  ' : ''
+  const rowPath = (row: Row) => {
+    const label = row.outside ? 'Outside ' : ''
+    return label + fitPath(row.path!, inner() - cellWidth(tail(row)) - 3 - cellWidth(label))
+  }
   const tail = (r: Row) => r.path ? counts(r) : r.group ? `${actions(r)}${groups()[r.group].length}` : ''
   const rowText = (r: Row) => {
     if (r.id === 'smart-commit-note') return 'Nothing staged. Commit stages all changes.'
@@ -257,6 +304,7 @@ export function Git(props: {
     return `${STATUS[r.status!]} ${r.path}`
   }
   function openDiff(row: Row) {
+    if (row.outside) { props.ctx.ui.toast.show({ message: OUTSIDE_NOTICE, variant: 'warning' }); return }
     props.dispatch({ type: 'select', view: 'git', id: row.id })
     props.dispatch({ type: 'open-diff', path: row.path!, source: { kind: 'working', staged: row.group === 'staged', untracked: row.status === 'untracked' } })
   }
@@ -274,7 +322,7 @@ export function Git(props: {
       }
       return
     }
-    const rows = groups()[d.source.staged ? 'staged' : 'changes']; const at = rows.findIndex((r) => r.path === d.path)
+    const rows = groups()[d.source.staged ? 'staged' : 'changes'].filter(row => !row.outside); const at = rows.findIndex((r) => r.path === d.path)
     if (rows[at + by]) openDiff(rows[at + by]!)
   }
   const placeholder = () => {
@@ -304,11 +352,11 @@ export function Git(props: {
             fg={row.id === 'commit-now' ? !subject().trim() || busy() ? theme().text.muted : theme().text.action.primary.base : theme().text.base}
             onMouseDown={() => { setEditing(false); props.dispatch({ type: 'select', view: 'git', id: row.id }); invoke('activate') }}>
             {' '}<span style={{ fg: row.status === 'added' || row.status === 'untracked' ? theme().text.feedback.success.base : row.status === 'deleted' ? theme().text.feedback.error.base : row.status === 'conflicted' ? theme().text.feedback.info.base : row.status ? theme().text.feedback.warning.base : theme().text.muted }}>{row.path ? STATUS[row.status!] + ' ' : ''}</span>
-            {padEnd(row.path ? fitPath(row.path, inner() - cellWidth(tail(row)) - 3) : fitEnd(rowText(row), inner() - cellWidth(tail(row)) - 1), inner() - cellWidth(tail(row)) - (row.path ? 3 : 1))}
+            {padEnd(row.path ? rowPath(row) : fitEnd(rowText(row), inner() - cellWidth(tail(row)) - 1), inner() - cellWidth(tail(row)) - (row.path ? 3 : 1))}
             </text>
             <Show when={actions(row)}>
               <text height={1} onMouseDown={() => { void perform(row.group === 'staged' ? 'Unstage' : 'Stage', () => mutate(row.group === 'staged' ? 'unstage' : 'stage', groups()[row.group!])) }}>{row.group === 'staged' ? 'Unstage all  ' : 'Stage all  '}</text>
-              <Show when={row.group === 'changes'}><text height={1} onMouseDown={() => { void perform('Discard', () => mutate('discard', groups().changes)) }}>Discard all  </text></Show>
+              <Show when={row.group === 'changes' && canDiscardAll()}><text height={1} onMouseDown={() => { void perform('Discard', () => mutate('discard', groups().changes)) }}>Discard all  </text></Show>
             </Show>
             <text height={1}>
               <Show when={row.path} fallback={row.group ? String(groups()[row.group].length) : ''}>

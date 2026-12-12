@@ -1,4 +1,5 @@
 import { assertCommitHash } from './commit.ts'
+import { DIFF_OPTIONS } from './diff.ts'
 import type { GraphSpan } from './graph.ts'
 import { cellWidth, fitEnd, fitPath, padEnd } from '../shared/fit.ts'
 
@@ -61,5 +62,5 @@ export function compareArgs(base: string, head: string): string[] {
 }
 
 export function compareDiffArgs(base: string, head: string, path: string): string[] {
-  return ['diff', '--no-color', '--no-ext-diff', '-M', '--end-of-options', `${base}...${head}`, '--', path]
+  return ['diff', ...DIFF_OPTIONS, '-M', '--end-of-options', `${base}...${head}`, '--', path]
 }

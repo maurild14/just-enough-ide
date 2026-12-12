@@ -1,7 +1,7 @@
 import type { RpcClient } from '@opencode/client'
 import type { Plugin } from '@opencode/plugin/tui'
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js'
-import { diffWindow, reviewText, toUnifiedText, type DiffFile, type DiffLine } from '../../core/git/diff.ts'
+import { diffWindow, emptyDiffNotice, reviewText, toUnifiedText, type DiffFile, type DiffLine } from '../../core/git/diff.ts'
 import { DIFF_MAX_LINES } from '../../core/git/service.ts'
 import type { PaneState } from '../../core/pane.ts'
 import { latest } from '../../core/latest.ts'
@@ -22,7 +22,7 @@ function readDiff(raw: unknown): { file: DiffFile | null; truncated: boolean; la
   const label = data.label as string | undefined
   if (data.file === null) return { file: null, truncated: data.truncated, label }
   const f = record(data.file)
-  if (typeof f.path !== 'string' || f.origPath !== undefined && typeof f.origPath !== 'string' || f.change !== undefined && f.change !== 'new' && f.change !== 'deleted' || typeof f.binary !== 'boolean' || !natural(f.added) || !natural(f.removed) || !Array.isArray(f.hunks)) throw new Error('Invalid diff reply.')
+  if (typeof f.path !== 'string' || f.origPath !== undefined && typeof f.origPath !== 'string' || f.change !== undefined && f.change !== 'new' && f.change !== 'deleted' && f.change !== 'conflict' || typeof f.binary !== 'boolean' || !natural(f.added) || !natural(f.removed) || !Array.isArray(f.hunks)) throw new Error('Invalid diff reply.')
   const hunks = f.hunks.map((raw) => {
     const h = record(raw)
     if (typeof h.header !== 'string' || !Array.isArray(h.lines)) throw new Error('Invalid diff reply.')
@@ -105,7 +105,7 @@ export function Diff(props: {
     const row = layout().rows[Math.max(0, Math.min(layout().rows.length - 1, at))]
     if (row) setPosition({ logical: row.logical, offset: row.offset })
   }
-  const notice = () => error() ? `Can't show this diff: ${error()}` : !loaded() ? 'Loading…' : loaded()?.file?.binary ? 'Binary file. Press o to open it.' : !layout().rows.length ? 'No changes.' : ''
+  const notice = () => error() ? `Can't show this diff: ${error()}` : !loaded() ? 'Loading…' : loaded()?.file?.binary ? 'Binary file. Press o to open it.' : !layout().rows.length ? emptyDiffNotice(loaded()!.file) : ''
   const visible = () => layout().rows.slice(Math.min(top(), Math.max(0, layout().rows.length - 1)), top() + room())
   async function run(action: string) {
     if (action === 'back') props.back()
@@ -129,7 +129,7 @@ export function Diff(props: {
     const f = loaded()?.file; const d = props.target.source; const source = d.kind === 'working' ? d.staged ? 'staged' : d.untracked ? 'untracked' : 'working tree' : d.kind
     if (d.kind === 'commit') return loaded()?.label ?? d.hash.slice(0, 7)
     if (d.kind === 'compare') return `${d.base.slice(0, 7)}...${d.head.slice(0, 7)}`
-    const suffix = ` · ${source}${f ? ` +${f.added} −${f.removed}` : ''}`
+    const suffix = ` · ${source}${f && f.change !== 'conflict' ? ` +${f.added} −${f.removed}` : ''}`
     return props.width >= 40 ? fitPath(props.target.path, Math.max(8, props.width - cellWidth(suffix) - 2)) + suffix : fitPath(props.target.path, props.width - 2)
   }
   return <box flexGrow={1} minHeight={1} flexDirection="column" overflow="hidden">

@@ -3,6 +3,7 @@ import { createEffect, onCleanup } from 'solid-js'
 import { parseJeiArgument } from '../../core/command.ts'
 import { parseOptions } from '../../core/options.ts'
 import { initialPane, normalizePane, reducePane } from '../../core/pane.ts'
+import { filesRequest } from './files.tsx'
 import { Pane, paneMemory } from './pane.tsx'
 import { JeiRpc } from './rpc.ts'
 
@@ -27,9 +28,9 @@ export default Plugin.define({
         update((draft) => {
           let state = normalizePane(memory.panes[route.sessionID] ?? initialPane(options.defaultTab))
           if (request.tab) state = reducePane(state, { type: 'tab', tab: request.tab })
-          if (request.reveal) state = reducePane(state, { type: 'select', view: 'files', id: request.reveal })
           draft.panes[route.sessionID] = state
         })
+        if (request.reveal) filesRequest(ctx, route.sessionID)[1](draft => { draft.path = request.reveal })
         if (ctx.ui.panel.open('jei', { presentation: 'panel' })) update((draft) => {
           if (!draft.started.includes(route.sessionID)) draft.started.push(route.sessionID)
         })

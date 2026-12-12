@@ -8,7 +8,7 @@ test('literal replacement keeps exact matches and reports case differences in th
   for (const text of ['user User USER\n', 'user\nUser\nUSER\nuser\n']) {
     const matches = text.trimEnd().split('\n').map((line, i) => ({ rel: 'a.ts', line: i + 1, text: line, ranges: [...line.matchAll(/user/gi)].map(m => [m.index, m.index + 4] as [number, number]) }))
     expect(planReplace({ ...query, text: 'user', caseSensitive: false }, 'account', [{ rel: 'a.ts', text, matches }])).toEqual({
-      files: [{ rel: 'a.ts', before: text, after: text.replaceAll('user', 'account'), count: text.startsWith('user User') ? 1 : 2 }],
+      files: [{ rel: 'a.ts', before: text, after: text.replaceAll('user', 'account'), count: text.startsWith('user User') ? 1 : 2, lines: text.startsWith('user User') ? [1] : [1, 4] }],
       skipped: [{ rel: 'a.ts', reason: 'case-differs' }],
     })
   }
@@ -27,7 +27,15 @@ test('literal replacement uses UTF-16 ranges and preserves CRLF and dollar text'
     { rel: 'a.ts', line: 1, text: 'ñ 😀 target', ranges: [[5, 11]] },
     { rel: 'a.ts', line: 2, text: 'target', ranges: [[0, 6]] },
   ] }])
-  expect(result).toEqual({ files: [{ rel: 'a.ts', before: 'ñ 😀 target\r\ntarget\r\n', after: 'ñ 😀 $1\r\n$1\r\n', count: 2 }], skipped: [] })
+  expect(result).toEqual({ files: [{ rel: 'a.ts', before: 'ñ 😀 target\r\ntarget\r\n', after: 'ñ 😀 $1\r\n$1\r\n', count: 2, lines: [1, 2] }], skipped: [] })
+})
+test('only changed lines enter review even with mixed regex expansions and a retained BOM', () => {
+  const text = '\ufefftarget\ntargets targets\n'
+  const result = planReplace({ ...query, regex: true, text: '(target)s?' }, '$1', [{ rel: 'a.ts', text, matches: [
+    { rel: 'a.ts', line: 1, text: '\ufefftarget', ranges: [[1, 7]] },
+    { rel: 'a.ts', line: 2, text: 'targets targets', ranges: [[0, 7], [8, 15]] },
+  ] }])
+  expect(result).toEqual({ files: [{ rel: 'a.ts', before: text, after: '\ufefftarget\ntarget target\n', count: 2, lines: [2] }], skipped: [] })
 })
 test('regex captures expand while incompatible engines refuse the whole file', () => {
   const file = { rel: 'a.ts', text: 'abc123\n', matches: [{ rel: 'a.ts', line: 1, text: 'abc123', ranges: [[0, 6]] as [number, number][] }] }

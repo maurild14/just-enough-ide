@@ -1,6 +1,6 @@
 export type RefBadge = { kind: 'head' | 'local' | 'remote' | 'tag'; name: string }
 export type LogCommit = { hash: string; parents: string[]; author: string; time: number; refs: RefBadge[]; subject: string }
-export type GraphFilter = { message?: string; author?: string; path?: string; branch?: string | 'all' }
+export type GraphFilter = { message?: string; author?: string; path?: string; branch?: string }
 
 export function parseGraphFilter(text: string): GraphFilter {
   const filter: GraphFilter = {}
@@ -10,7 +10,7 @@ export function parseGraphFilter(text: string): GraphFilter {
     if (field) {
       const key = field[1] as 'author' | 'path' | 'branch'
       const value = field[2] ?? field[3] ?? field[4]!
-      filter[key] = key === 'branch' && value === '*' ? 'all' : value
+      filter[key] = value
     } else message.push(raw)
   }
   if (message.length > 0) filter.message = message.join(' ')
@@ -22,7 +22,7 @@ export function logArgs(filter: GraphFilter, count: number): string[] {
   if (filter.message !== undefined || filter.author !== undefined) args.push('--fixed-strings', '-i')
   if (filter.message !== undefined) args.push(`--grep=${filter.message}`)
   if (filter.author !== undefined) args.push(`--author=${filter.author}`)
-  if (filter.branch === 'all') args.push('--all')
+  if (filter.branch === '*') args.push('--all')
   else if (filter.branch !== undefined) args.push('--end-of-options', filter.branch)
   if (filter.path !== undefined) args.push('--', filter.path)
   return args

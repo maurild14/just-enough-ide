@@ -36,3 +36,10 @@ test('fitTable shrinks the widest column first, then drops columns', () => {
 test('fitTable flattens newlines and tabs in cells', () => {
   expect(fitTable([['a\nb', 'c\td']], 80)).toEqual(['a b  c d'])
 })
+test('very wide tables fit using only columns that can appear on screen', () => {
+  const wide = new Array(200_001).fill('x')
+  expect(fitTable([wide], 7)).toEqual(['x x x x'])
+  expect(fitTable([['abcdef', 'abcdef']], 8)).toEqual(['ab… abc…'])
+  expect(fitTable([['', '', 'abc', ...wide]], 3)).toEqual(['  …'])
+  expect(fitTable([['x'.repeat(200_001), 'y']], 6)).toEqual(['xxx… y'])
+})

@@ -6,6 +6,7 @@ import type { ReplaceFile, Skipped } from '../../core/search/replace.ts'
 import { join } from 'node:path'
 import { chmodSync, existsSync, readFileSync, symlinkSync } from 'node:fs'
 import { toPosix } from '../../core/shared/paths.ts'
+import { outsidePaths, type CommitScope } from '../../core/git/scope.ts'
 import { cleanup, makeRepo, makeTemp, writeFiles } from '../../test/fake-host.ts'
 import entry from '../../index.ts'
 import { JeiRpc, type WireGitSnapshot } from './rpc.ts'
@@ -480,6 +481,54 @@ test('git RPCs keep literal paths, fresh discard entries and working/staged diff
   expect(existsSync(join(repo.dir, 'new.txt'))).toBe(false)
   expect(await server.call('preview', { rel: '[a].txt' })).toMatchObject({ text: 'before\n' })
   expect((await server.call('state') as State).git).toMatchObject({ status: { entries: [] } })
+})
+
+for (const staged of [false, true]) test(`nested commit requires the current repository scope before any Git effect (staged: ${staged})`, async () => {
+  const repo = await makeRepo({ 'project/file.txt': 'old', 'outside.txt': 'old' })
+  const server = await start(join(repo.dir, 'project'))
+  repo.write('project/file.txt', 'new')
+  repo.write('outside.txt', 'new')
+  if (staged) await repo.git('add', 'outside.txt')
+  const request = { message: 'feat: update', mode: 'commit' }
+  const plan = async () => (await server.call('commitPlan', request) as { scope: CommitScope }).scope
+  const scope = await plan()
+  expect(scope.smart).toBe(!staged)
+  expect(outsidePaths(scope)).toEqual(['outside.txt'])
+  expect(scope.paths).toEqual(staged ? ['outside.txt'] : ['outside.txt', 'project/file.txt'])
+  const commit = { ...request, approvedSensitive: [] }
+  await expect(server.call('commit', commit)).rejects.toThrow('scope changed')
+  await expect(server.call('commit', { ...commit, approvedScope: { ...scope, paths: ['OUTSIDE.txt'] } })).rejects.toThrow('scope changed')
+  expect(await repo.git('diff', '--cached', '--name-only')).toBe(staged ? 'outside.txt' : '')
+  repo.write('another.txt', 'new')
+  if (staged) await repo.git('add', 'another.txt')
+  await expect(server.call('commit', { ...commit, approvedScope: scope })).rejects.toThrow('scope changed')
+  expect(await repo.git('log', '-1', '--format=%s')).toBe('chore: initial commit')
+  const approvedScope = await plan()
+  expect(await server.call('commit', { ...commit, approvedScope })).toEqual({})
+  expect((await repo.git('show', '--format=', '--name-only', 'HEAD')).split('\n')).toEqual(approvedScope.paths)
+})
+
+test('nested working diffs and unstage resolve both names, without changing a sibling outside the folder', async () => {
+  const repo = await makeRepo({ 'project/old.txt': 'original', 'outside.txt': 'sibling' })
+  const server = await start(join(repo.dir, 'project'))
+  await repo.git('mv', 'project/old.txt', 'project/new.txt')
+  const diff = () => server.call('diff', { path: 'new.txt', source: { kind: 'working', staged: true, untracked: false } })
+  expect(await diff()).toMatchObject({ file: { origPath: 'project/old.txt', path: 'project/new.txt', added: 0, removed: 0 } })
+  await server.call('unstage', { paths: ['new.txt'] })
+  expect(await repo.git('diff', '--cached', '--name-only')).toBe('')
+  await repo.git('mv', 'outside.txt', 'project/other.txt')
+  await expect(server.call('unstage', { paths: ['other.txt'] })).rejects.toThrow('repository root')
+  expect(await repo.git('diff', '--cached', '--name-status')).toContain('outside.txt\tproject/other.txt')
+})
+
+test('Commit & Push returns the failed push separately after creating the commit', async () => {
+  const repo = await makeRepo({ 'a.txt': 'before' })
+  const server = await start(repo.dir)
+  repo.write('a.txt', 'after')
+  const result = await server.call('commit', { message: 'feat: update', mode: 'commit-push', approvedSensitive: [] })
+  expect(result).toMatchObject({ pushError: expect.any(String) })
+  expect(await repo.git('log', '-1', '--format=%s')).toBe('feat: update')
+  expect(await repo.git('status', '--short')).toBe('')
 })
 
 test('commit replans from fresh state and requires explicit approval for sensitive paths', async () => {

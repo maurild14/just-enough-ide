@@ -1,5 +1,6 @@
 import type { FileStatus } from '../git/status.ts'
 import type { DirEntry } from '../host.ts'
+import { KEYS } from '../keys.ts'
 import { fuzzyScore } from '../shared/fuzzy.ts'
 import { joinPath, parentDirs } from '../shared/paths.ts'
 
@@ -15,7 +16,7 @@ export type TreeInput = {
   touched: (rel: string) => boolean
   /** Entries shown per folder before a { more } row. */
   limit: number
-  /** One successful target, only while selected; preserve filters and the folder cap. */
+  /** One explicit or successful target, only while selected; preserve filters and the folder cap. */
   revealed?: string
 }
 
@@ -82,17 +83,24 @@ export function visibleTreePath(rel: string): string {
   return git < 0 ? rel : parts.slice(0, git).join('/')
 }
 
-/** Fuzzy filter over every known path, best first, at most `max`. */
-export function filterRows(all: readonly string[], query: string, max: number): string[] {
+/** Fuzzy filter visible paths before ranking so hidden entries never crowd out real hits. */
+export function filterRows(all: readonly string[], query: string, max: number, showHidden = false): string[] {
   if (max <= 0) return []
   const prefix = query.toLowerCase()
   const scored: { path: string; score: number; index: number; prefix: boolean }[] = []
   all.forEach((path, index) => {
+    if (path.split('/').some(part => part === '.git' || !showHidden && part.startsWith('.'))) return
     const score = fuzzyScore(query, path)
     if (score !== null) scored.push({ path, score, index, prefix: path.slice(path.lastIndexOf('/') + 1).toLowerCase().startsWith(prefix) })
   })
   scored.sort((a, b) => Number(b.prefix) - Number(a.prefix) || b.score - a.score || a.index - b.index)
   return scored.slice(0, max).map((s) => s.path)
+}
+
+/** A folder keeps its bounded listing. Offer the filename finder for the remaining entries. */
+export function moreLabel(count: number): string {
+  const filterKey = KEYS.files.findLast(key => key.action === 'filter')!.key
+  return `${count} more · ${filterKey} to filter`
 }
 
 /** A copy of `expanded` with every ancestor folder of `rel` added. */

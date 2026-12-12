@@ -8,11 +8,12 @@ import { openUrlArgv } from '../../core/files/open.ts'
 import { AgentCommits } from '../../core/git/agent.ts'
 import { assertCommitHash } from '../../core/git/commit.ts'
 import { logArgs, parseGraphFilter, parseLog } from '../../core/git/log.ts'
-import { git } from '../../core/git/run.ts'
+import { git, GitError } from '../../core/git/run.ts'
+import { readScope, sameScope, SCOPE_CHANGED } from '../../core/git/scope.ts'
 import { isRepo } from '../../core/git/status.ts'
 import type { RpcHandlers } from '@opencode/plugin/promise/rpc'
 import type { CommitMode } from '../../core/git/commands.ts'
-import { agentCandidates, branches, captureReflog, checkout, commitDiff, commitFiles, compare, compareDiff, createBranch, fetchAll, graph, revert, switchBranch, webUrl, commitPlan, discard, fileDiff, generateMessage, initRepo, runSteps, snapshot, stage, sync, unstage } from '../../core/git/service.ts'
+import { agentCandidates, branches, captureReflog, checkout, commitDiff, commitFiles, compare, compareDiff, createBranch, fetchAll, graph, revert, switchBranch, webUrl, commitPlan, discard, fileDiff, generateMessage, initRepo, runCommit, runSteps, snapshot, stage, sync, unstage } from '../../core/git/service.ts'
 import { parseOptions } from '../../core/options.ts'
 import { insideRel, nativeRel, joinPath } from '../../core/shared/paths.ts'
 import type { Host } from '../../core/host.ts'
@@ -240,9 +241,12 @@ export default Plugin.define({
       },
       async unstage(input, context) {
         const root = ctx.location.directory
-        const rels = paths(input).map((p) => insideRel(root, p))
-        if (!rels.every((p): p is string => p !== null)) return context.error('outside_root', 'That path is outside the project.', {})
-        await unstage(host, root, rels)
+        const rels = paths(input).map((p) => safeRel(root, p))
+        if (!rels.every((p): p is string => !!p)) return context.error('outside_root', 'That path is outside the project.', {})
+        const repo = await isRepo(host, root)
+        const prefix = repo && safeRel(repo, root)
+        if (!repo || prefix === null) return context.error('outside_root', 'That path is outside the project.', {})
+        await unstage(host, repo, rels.map(p => joinPath(prefix, p)), prefix)
         return {}
       },
       async discard(input, context) {
@@ -259,12 +263,16 @@ export default Plugin.define({
       },
       async diff(input, context) {
         const root = ctx.location.directory
-        const rel = insideRel(root, text(input, 'path'))
-        if (rel === null) return context.error('outside_root', 'That path is outside the project.', {})
+        const rel = safeRel(root, text(input, 'path'))
+        if (!rel) return context.error('outside_root', 'That path is outside the project.', {})
         const source = record(record(input).source)
         if (source.kind === 'working') {
           closed(source, ['kind', 'staged', 'untracked'])
-          return fileDiff(host, root, rel, { staged: flag(source, 'staged'), untracked: flag(source, 'untracked') })
+          const staged = flag(source, 'staged'), untracked = flag(source, 'untracked')
+          const repo = await isRepo(host, root)
+          const prefix = repo && safeRel(repo, root)
+          if (!repo || prefix === null) return context.error('outside_root', 'That path is outside the project.', {})
+          return fileDiff(host, repo, joinPath(prefix, rel), { staged, untracked, prefix })
         }
         const snap = await repoSnapshot()
         const path = insideRel(snap.root, joinPath(root, rel))
@@ -284,16 +292,21 @@ export default Plugin.define({
         return { message: await generateMessage(host, snap.root, options.commitModel, staged) }
       },
       async commitPlan(input) {
-        return commitPlan(await repoSnapshot(), { ...commitInput(input), smartCommit: options.smartCommit })
+        const cwd = ctx.location.directory
+        return commitPlan(await repoSnapshot(), { ...commitInput(input), smartCommit: options.smartCommit }, cwd)
       },
       async commit(input) {
         const params = commitInput(input)
         const approvedSensitive = paths(input, 'approvedSensitive')
+        const approvedScope = readScope(record(input).approvedScope)
+        const cwd = ctx.location.directory
         const snap = await repoSnapshot()
-        const plan = commitPlan(snap, { ...params, smartCommit: options.smartCommit })
+        const plan = commitPlan(snap, { ...params, smartCommit: options.smartCommit }, cwd)
         if (plan.refusal !== undefined) throw new Error(plan.refusal)
+        if (ctx.location.directory !== cwd || !sameScope(plan.scope, approvedScope)) throw new Error(SCOPE_CHANGED)
         if (!plan.sensitive.every((path) => approvedSensitive.includes(path))) throw new Error('Sensitive files require confirmation.')
-        await runSteps(host, snap.root, plan.steps)
+        const result = await runCommit(host, plan, steps => runSteps(host, snap.root, steps))
+        if ('pushFailure' in result) return { pushError: result.pushFailure instanceof GitError ? result.pushFailure.firstLine : 'Unable to push.' }
         return {}
       },
       async init() { await initRepo(host, ctx.location.directory); return {} },

@@ -2,6 +2,16 @@ export type PreviewKind = 'code' | 'markdown' | 'csv' | 'tsv' | 'image' | 'binar
 
 export const PREVIEW_MAX_BYTES = 2 * 1024 * 1024
 
+/** One final terminator ends the last line; preceding empty lines are real rows. */
+export function sourceLines(text: string): string[] {
+  return text.replace(/\r?\n$/, '').split(/\r?\n/)
+}
+
+/** The editor and the marker use the same one-based source line. */
+export function previewLine(requested: number | undefined, length: number): number | undefined {
+  return requested === undefined || !length ? undefined : Math.max(1, Math.min(length, requested))
+}
+
 const SNIFF_BYTES = 8192
 const IMAGES = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'tif', 'tiff'])
 const MARKDOWN = new Set(['md', 'markdown', 'mdx'])

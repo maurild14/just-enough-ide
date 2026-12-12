@@ -10,7 +10,7 @@ export type PaneState = {
   stack: View[]
   selected: Partial<Record<View, string>>
   recent: string[]
-  preview?: { rel: string; line?: number }
+  preview?: { rel: string; line?: number; range?: [number, number] }
   diff?: { source: DiffSource; path: string }
 }
 
@@ -42,7 +42,7 @@ export type PaneAction =
   | { type: 'branches' }
   | { type: 'compare' }
   | { type: 'search' | 'quickopen' | 'replace' }
-  | { type: 'preview'; rel: string; line?: number }
+  | { type: 'preview'; rel: string; line?: number; range?: [number, number] }
   | { type: 'back' }
   | { type: 'select'; view: View; id: string }
 
@@ -80,7 +80,7 @@ export function reducePane(s: PaneState, a: PaneAction): PaneState {
         stack: push(s, s.tab, 'files.preview'),
         selected: currentView(s) === 'files' ? { ...s.selected, files: a.rel } : s.selected,
         recent: [a.rel, ...s.recent.filter((rel) => rel !== a.rel)].slice(0, 50),
-        preview: { rel: a.rel, ...(a.line === undefined ? {} : { line: a.line }) },
+        preview: { rel: a.rel, ...(a.line === undefined ? {} : { line: a.line }), ...(a.range ? { range: a.range } : {}) },
       }
     case 'open-diff':
       return {

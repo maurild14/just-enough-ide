@@ -1,4 +1,4 @@
-import { parseNumstat } from './diff.ts'
+import { DIFF_OPTIONS, parseNumstat } from './diff.ts'
 
 export type CommitFile = { path: string; from?: string; status: 'M' | 'A' | 'D' | 'R' | 'T'; added: number | null; removed: number | null }
 
@@ -30,8 +30,8 @@ export function parseCommitFiles(nameStatus: string, numstat: string): CommitFil
 
 export function commitDiffArgs(hash: string, path: string, isRoot: boolean): string[] {
   return isRoot
-    ? ['show', '--no-color', '--no-ext-diff', '-M', '--format=', hash, '--', path]
-    : ['diff', '--no-color', '--no-ext-diff', '-M', `${hash}^`, hash, '--', path]
+    ? ['show', ...DIFF_OPTIONS, '-M', '--format=', hash, '--', path]
+    : ['diff', ...DIFF_OPTIONS, '-M', `${hash}^`, hash, '--', path]
 }
 
 export function checkoutArgs(hash: string): string[] {

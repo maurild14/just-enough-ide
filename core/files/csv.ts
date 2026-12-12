@@ -55,15 +55,34 @@ export function parseDelimited(text: string, delimiter: ',' | '\t', maxRows: num
  */
 export function fitTable(rows: readonly (readonly string[])[], width: number, ellipsis = '…'): string[] {
   if (rows.length === 0 || width <= 0) return []
-  const cells = rows.map((r) => r.map((c) => c.replace(/[\r\n\t]+/g, ' ')))
   const gap = width >= 60 ? 2 : 1
+  // Even zero-width columns need separators. Never measure invisible columns.
+  const limit = Math.floor(width / gap) + 1
+  const cells = rows.map((r) => r.slice(0, limit).map((c) => c.replace(/[\r\n\t]+/g, ' ')))
   const count = Math.max(...cells.map((r) => r.length))
-  let widths = Array.from({ length: count }, (_, i) => Math.max(0, ...cells.map((r) => cellWidth(r[i] ?? ''))))
-  const total = (ws: number[]) => ws.reduce((a, b) => a + b, 0) + gap * Math.max(0, ws.length - 1)
-  while (widths.length > 0 && total(widths) > width) {
-    const widest = widths.indexOf(Math.max(...widths))
-    if ((widths[widest] ?? 0) > 1) widths[widest] = (widths[widest] ?? 0) - 1
-    else widths = widths.slice(0, -1)
+  const widths = Array.from({ length: count }, (_, i) => Math.max(0, ...cells.map((r) => cellWidth(r[i] ?? ''))))
+  const budget = width - gap * Math.max(0, count - 1)
+  const needed = (cap: number) => widths.reduce((sum, w) => sum + Math.min(w, cap), 0)
+  if (needed(1) > budget) {
+    let remaining = width
+    for (let i = 0; i < count; i++) {
+      const w = Math.min(1, widths[i]!)
+      if (w > remaining) { widths.length = i; break }
+      widths[i] = w
+      remaining -= w + gap
+    }
+  } else if (needed(Infinity) > budget) {
+    // Find the common width ceiling, then give ties to the rightmost columns.
+    let low = 1, high = Math.floor(budget)
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2)
+      if (needed(mid) <= budget) low = mid
+      else high = mid - 1
+    }
+    let spare = Math.floor(budget - needed(low))
+    for (let i = count - 1; i >= 0; i--) {
+      if (widths[i]! > low) widths[i] = low + (spare-- > 0 ? 1 : 0)
+    }
   }
   return cells.map((r) =>
     widths

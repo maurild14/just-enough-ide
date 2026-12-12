@@ -169,10 +169,10 @@ test('toUnifiedText round-trips hunks', () => {
 })
 
 test('args', () => {
-  expect(workingDiffArgs('a b.ts', false)).toEqual(['diff', '--no-color', '--no-ext-diff', '--', 'a b.ts'])
-  expect(workingDiffArgs('a.ts', true)).toEqual(['diff', '--no-color', '--no-ext-diff', '--cached', '--', 'a.ts'])
-  expect(untrackedDiffArgs('n.txt', 'win32')).toEqual(['diff', '--no-color', '--no-index', '--', 'NUL', 'n.txt'])
-  expect(untrackedDiffArgs('n.txt', 'linux')).toEqual(['diff', '--no-color', '--no-index', '--', '/dev/null', 'n.txt'])
+  expect(workingDiffArgs('a b.ts', false)).toEqual(['diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-M', '--', 'a b.ts'])
+  expect(workingDiffArgs('a.ts', true)).toEqual(['diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-M', '--cached', '--', 'a.ts'])
+  expect(untrackedDiffArgs('n.txt', 'win32')).toEqual(['diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--no-index', '--', 'NUL', 'n.txt'])
+  expect(untrackedDiffArgs('n.txt', 'linux')).toEqual(['diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '--no-index', '--', '/dev/null', 'n.txt'])
 })
 
 const two = parseUnifiedDiff(

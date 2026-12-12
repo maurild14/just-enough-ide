@@ -6,14 +6,15 @@ import { KEYS } from '../../core/keys.ts'
 import { fitTable } from '../../core/files/csv.ts'
 import { iconFor } from '../../core/files/icons.ts'
 import { mentionText } from '../../core/files/mention.ts'
+import { previewLine, sourceLines } from '../../core/files/preview.ts'
 import { allFiles, listDir, loadPreview, openFile } from '../../core/files/service.ts'
-import { filterRows, treeRows, visibleTreePath, type TreeRow } from '../../core/files/tree.ts'
+import { filterRows, moreLabel, reveal, treeRows, visibleTreePath, type TreeRow } from '../../core/files/tree.ts'
 import { folderStatus, type FileStatus, type StatusEntry } from '../../core/git/status.ts'
 import type { DirEntry, Host } from '../../core/host.ts'
 import { latest } from '../../core/latest.ts'
 import type { Options } from '../../core/options.ts'
 import { currentView, reducePane } from '../../core/pane.ts'
-import { fitEnd, fitPath, padEnd } from '../../core/shared/fit.ts'
+import { fitEnd, fitPath, fitRange, padEnd } from '../../core/shared/fit.ts'
 import { joinPath, parentDirs, platformOf, toPosix, projectRel } from '../../core/shared/paths.ts'
 import type { JeiGit } from '../../types/index.d.ts'
 import { claudeHost } from './host.ts'
@@ -230,6 +231,10 @@ export async function focusFiles($: EngineInterface, element: string | undefined
     return
   }
   const id = element.slice(ROW_PREFIX.length)
+  const tree = await readTree($)
+  if (!tree.filtering && parentDirs(id).some(dir => !tree.expanded.includes(dir))) {
+    await updateTree($, t => t.filtering ? t : { ...t, expanded: [...reveal(new Set(t.expanded), id)] })
+  }
   await updatePane($, (s) => reducePane(s, { type: 'select', view: 'files', id }))
 }
 
@@ -238,13 +243,14 @@ export async function scrollFiles($: EngineInterface, by: number): Promise<boole
   const view = currentView(await readPane($))
   if (view === 'files.preview') {
     const most = Math.max(0, lastPreviewLines - 1)
-    await updatePreview($, (p) => ({ ...p, top: Math.max(0, Math.min(most, p.top + by)) }))
+    await updatePreview($, (p) => ({ ...p, top: Math.max(0, Math.min(most, Math.min(most, p.top) + by)) }))
     return true
   }
-  if (view !== 'files' || lastIds.length === 0) return false
+  if (view !== 'files') return false
   if ((await readTree($)).operation) return true
   const editing = (await readTree($)).editing
   if (editing) await updateTree($, t => ({ ...t, editing: false }))
+  if (lastIds.length === 0) return !!editing
   const sel = (await readPane($)).selected.files
   const from = sel === undefined ? -1 : lastIds.indexOf(sel)
   const to = Math.max(0, Math.min(lastIds.length - 1, from < 0 ? 0 : from + (editing ? 0 : Math.sign(by) * Math.max(1, Math.abs(by)))))
@@ -284,7 +290,9 @@ async function beginFilesOperation($: EngineInterface, kind: FsOp, root: string,
     await updateTree($, t => { acquired = t.filesRoot === root && !t.operationBusy; return acquired ? { ...t, operationBusy: id } : t })
     if (!acquired) { $.ui.toast('A Files operation is already running.'); return }
     const prepared = await prepareFsOp(await projectHost($, root), root, { kind, source })
-    if (await readCwd($) !== root || currentView(await readPane($)) !== 'files' || (await readTree($)).operationBusy !== id) throw new Error('The project changed. Start again.')
+    const current = await readPane($)
+    if (await readCwd($) !== root || currentView(current) !== 'files' || (await readTree($)).operationBusy !== id) throw new Error('The project changed. Start again.')
+    if ((current.selected.files ?? '') !== source || source && !lastIds.includes(source)) throw new Error('The selection changed. Start again.')
     resetInput('files-operation-input')
     const written = await updateTree($, t => t.filesRoot === root && t.operationBusy === id ? { ...t, editing: false, operation: { id, prepared, working: false, value: kind === 'rename' ? baseName(source) : kind === 'move' ? source : '' } } : t)
     if (written.filesRoot !== root || written.operationBusy !== id || written.operation?.id !== id) throw new Error('The project changed. Start again.')
@@ -372,26 +380,26 @@ async function mention($: EngineInterface, rel: string | undefined): Promise<voi
 }
 
 /** Opens a file in the editor (`editorCommand` or the OS opener); a refusal or a failure toasts. */
-export async function openRel($: EngineInterface, options: Options, root: string, rel: string | undefined): Promise<void> {
-  if (rel === undefined) {
+export async function openRel($: EngineInterface, options: Options, root: string, rel: string | undefined, line?: number): Promise<void> {
+  if (!rel) {
     $.ui.toast('Select a file or folder first.')
     return
   }
   const host = hostFor($, root)
 
   try {
-    const refused = await openFile(host, options, absOf(root, rel))
+    const refused = await openFile(host, options, absOf(root, rel), line)
     if (refused !== null) $.ui.toast(refused)
   } catch (err) {
     $.ui.toast(`Can't open ${baseName(rel) || rel}: ${firstLine(err)}.`)
   }
 }
 
-export async function showPreview($: EngineInterface, rel: string, line?: number): Promise<void> {
+export async function showPreview($: EngineInterface, rel: string, line?: number, range?: [number, number]): Promise<void> {
   await projectHost($, await readCwd($))
   current = null
   await updatePreview($, () => ({ rel, source: line !== undefined, top: Math.max(0, (line ?? 1) - 1), ...(line === undefined ? {} : { line }) }))
-  await updatePane($, (s) => reducePane(s, { type: 'preview', rel, line }))
+  await updatePane($, (s) => reducePane(s, { type: 'preview', rel, line, range }))
 }
 
 // ---------------------------------------------------------------------------
@@ -467,10 +475,10 @@ export async function renderFiles($: EngineInterface, e: PaneRender, frame: File
         </Button>
       </Box>
     )
+    let marked: number | undefined
     const actions: FilesAction[] = [
       { key: 'a', run: act($, () => mention($, rel)) },
-      { key: 'o', run: act($, () => openRel($, options, root, rel)) },
-      { key: 'm', run: act($, () => updatePreview($, (p) => ({ ...p, source: !p.source }))) },
+      { key: 'o', run: act($, () => openRel($, options, root, rel, marked)) },
     ]
     const rows = Math.max(1, frame.bodyRows)
     const notice = (text: string) => ({ header, body: [line(text, { dim: true }, 'notice')], actions })
@@ -478,7 +486,7 @@ export async function renderFiles($: EngineInterface, e: PaneRender, frame: File
     try { pv = await previewOf(await projectHost($, root), root, rel) }
     catch (err) { return notice(firstLine(err)) }
     const sliced = (text: string) => {
-      const all = text.replace(/\r?\n$/, '').split(/\r?\n/)
+      const all = sourceLines(text)
       lastPreviewLines = all.length
       const top = Math.max(0, Math.min(state.top, all.length - 1))
       return { top, text: all.slice(top, top + rows).join('\n') }
@@ -492,8 +500,12 @@ export async function renderFiles($: EngineInterface, e: PaneRender, frame: File
     )
     if (state.line !== undefined && pv.text !== undefined) {
       const s = sliced(pv.text)
-      const target = Math.min(state.line, lastPreviewLines)
-      return { header, body: s.text.split('\n').map((source, i) => <Box key={`preview-line-${s.top + i + 1}`} flexDirection="row"><Text color={color('accent')}>{s.top + i + 1 === target ? '›' : ' '}</Text><Code source={source} language={pv.language} path={baseName(rel)} wrap="truncate-end" /></Box>), actions, scrollable: lastPreviewLines > rows }
+      marked = previewLine(state.line, lastPreviewLines)
+      return { header, body: s.text.split('\n').map((source, i) => {
+        const number = s.top + i + 1
+        const text = number === marked ? fitRange(source, inner, target?.range) : source
+        return <Box key={`preview-line-${number}`} flexDirection="row"><Text color={color('accent')}>{number === marked ? '›' : ' '}</Text><Code source={text} language={pv.language} path={baseName(rel)} wrap="truncate-end" /></Box>
+      }), actions, scrollable: lastPreviewLines > rows }
     }
     switch (pv.kind) {
       case 'code': {
@@ -507,6 +519,7 @@ export async function renderFiles($: EngineInterface, e: PaneRender, frame: File
         return { header, body: [pad(code)], actions, scrollable: lastPreviewLines > rows }
       }
       case 'markdown': {
+        actions.push({ key: 'm', run: act($, () => updatePreview($, p => ({ ...p, source: !p.source }))) })
         const s = sliced(pv.text ?? '')
         const body = state.source ? <Code source={s.text} language="markdown" wrap="truncate-end" /> : <Markdown key="markdown" text={s.text} />
         return { header, body: [pad(body)], actions, scrollable: lastPreviewLines > rows }
@@ -552,30 +565,59 @@ export async function renderFiles($: EngineInterface, e: PaneRender, frame: File
     await updateTree($, t => ({ ...t, editing: true, origin: t.filtering ? t.origin : pane.selected.files }))
     await $.ui.focus({ requestId: 'jei', key: inputKey('filter') }).catch(() => {})
   }
-  const change = async (value: string) => {
+  const change = async (value: string): Promise<string | undefined> => {
     await updateTree($, t => ({ ...t, filter: value, filtering: value !== '', editing: true, origin: t.filtering ? t.origin : pane.selected.files }))
     if (!value) { if (tree.origin) await updatePane($, p => reducePane(p, { type: 'select', view: 'files', id: tree.origin! })); return }
-    const best = filterRows(await filesOf(host, root), value, 1)[0]
-    if (best && await readCwd($) === root && currentView(await readPane($)) === 'files' && (await readTree($)).filter === value) await updatePane($, p => reducePane(p, { type: 'select', view: 'files', id: best }))
+    const files = await filesOf(host, root)
+    const current = await readTree($)
+    if (current.filter !== value || await readCwd($) !== root || currentView(await readPane($)) !== 'files') return
+    const best = filterRows(files, value, 1, current.showHidden)[0]
+    await updatePane($, p => reducePane(p, { type: 'select', view: 'files', id: best ?? '' }))
+    return best
   }
-  const cancel = tree.editing ? <Button key="files-cancel" plain label="Cancel" onPress={act($, async () => { focusInput(undefined); await updateTree($, t => ({ ...t, editing: false })); await $.ui.focus({ requestId: 'jei', key: `row-${selected ?? lastIds[0] ?? ''}` }).catch(() => {}) })} /> : null
+  const submit = async (value: string) => {
+    const best = await change(value)
+    const current = await updateTree($, t => t.filter === value ? { ...t, editing: false } : t)
+    if (best && current.filter === value && await readCwd($) === root && currentView(await readPane($)) === 'files') await showPreview($, best)
+  }
+  const cancel = tree.editing ? <Button key="files-cancel" plain label="Cancel" onPress={act($, async () => {
+    focusInput(undefined)
+    await updateTree($, t => ({ ...t, editing: false }))
+    const key = selected && lastIds.includes(selected) ? `row-${selected}` : 'files-clear'
+    await $.ui.focus({ requestId: 'jei', key }).catch(() => {})
+  })} /> : null
   const filterHeader = <Box key="files-search-field" flexDirection="column">
     {(frame.searchRows ?? 0) >= 3 && line('┌' + '─'.repeat(Math.max(0, inner - 2)) + '┐', { color: color('accent') })}
     <Box flexDirection="row" width={Math.max(0, frame.columns - 1)}><Text> </Text><Text color={color('accent')}>│ </Text><Box flexGrow={1}>
       {Input ? <Input key={inputKey('filter')} submitLabel="open" placeholder="Find files by name" value={inputValue('filter', tree.filter)} autoFocus={tree.editing ? true : undefined}
-        onInput={value => act($, () => change(value))()} onSubmit={value => act($, async () => { await change(value); const best = filterRows(await filesOf(host, root), value, 1)[0]; await updateTree($, t => ({ ...t, editing: false })); if (best && value && await readCwd($) === root && currentView(await readPane($)) === 'files') await showPreview($, best) })()} /> : <Text>{fitEnd(tree.filter || 'Find files by name', Math.max(0, inner - 18))}</Text>}
+        onInput={value => act($, () => change(value))()} onSubmit={value => act($, () => submit(value))()} /> : <Text>{fitEnd(tree.filter || 'Find files by name', Math.max(0, inner - 18))}</Text>}
     </Box><Text> </Text>{cancel}{cancel && <Text> · </Text>}<Button key="files-clear" plain label="Clear" onPress={act($, () => clearFileSearch($))} /><Text color={color('accent')}> │</Text></Box>
     {(frame.searchRows ?? 0) >= 3 && line('└' + '─'.repeat(Math.max(0, inner - 2)) + '┘', { color: color('accent') })}
   </Box>
-  const operationActions: FilesAction[] = KEYS.files.filter(key => ['new', 'rename', 'move', 'delete'].includes(key.action)).map(key => ({ key: key.key, run: act($, () => beginFilesOperation($, key.action as FsOp, root, selected ?? '')) }))
+  // Only drawn rows can be targets. A hidden selection, a notice and a stale handler have no path.
+  let visible: string | undefined
+  const withSelection = (fn: (path: string) => Promise<void>, allowRoot = false) => act($, async () => {
+    const current = await readPane($)
+    const state = await readTree($)
+    const rootOnly = allowRoot && !selected && !tree.filtering
+    if ((!visible && !rootOnly) || currentView(current) !== 'files' || current.selected.files !== selected ||
+      state.filesRoot !== root || state.filter !== tree.filter || state.showHidden !== tree.showHidden) {
+      $.ui.toast('Select a file or folder first.')
+      return
+    }
+    await fn(visible ?? '')
+  })
+  const operationActions: FilesAction[] = KEYS.files.filter(key => ['new', 'rename', 'move', 'delete'].includes(key.action)).map(key => ({
+    key: key.key, run: withSelection(path => beginFilesOperation($, key.action as FsOp, root, path), key.action === 'new'),
+  }))
   const above = [...((frame.searchRows ?? 0) > 0 ? [filterHeader] : []), ...(frame.operationsRows ? [<Box key="files-operations" flexDirection="row"><Text> </Text>{operationActions.map(action => <Button key={`key-${action.key}`} plain={tree.filtering ? true : undefined} hotkey={action.key} label={tree.filtering ? '' : action.key} onPress={action.run} />)}{tree.filtering && <Button key="back" plain hotkey={KEYS.files.find(key => key.action === 'back')!.key} label="Back" onPress={act($, () => clearFileSearch($))} />}</Box>] : [])]
   const rootName = toPosix(root).replace(/\/+$/, '').split('/').pop() || 'Files'
   const header = line(rootName)
   const actions: FilesAction[] = tree.editing ? [] : [
     ...(frame.columns >= 32 ? operationActions : []),
     { key: 's', run: act($, begin) },
-    { key: 'a', run: act($, () => mention($, selected)) },
-    { key: 'o', run: act($, () => openRel($, options, root, selected)) },
+    { key: 'a', run: withSelection(path => mention($, path)) },
+    { key: 'o', run: withSelection(path => openRel($, options, root, path)) },
     { key: 'f', run: act($, begin) },
     { key: 'h', run: act($, () => updateTree($, (t) => ({ ...t, showHidden: !t.showHidden, revealed: undefined }))) },
   ]
@@ -643,8 +685,8 @@ export async function renderFiles($: EngineInterface, e: PaneRender, frame: File
     mode = 'filter'
     let files: string[]
     try { files = await filesOf(host, root) }
-    catch (err) { return { header, above, body: [line(firstLine(err), { color: color('error') }, 'notice')], actions } }
-    const hits = filterRows(files, tree.filter, FILTER_MAX)
+    catch (err) { lastIds = []; return { header, above, body: [line(firstLine(err), { color: color('error') }, 'notice')], actions } }
+    const hits = filterRows(files, tree.filter, FILTER_MAX, tree.showHidden)
     const sw = statusW(hits)
     for (const rel of hits) items.push({ id: rel, isRow: true, el: () => rowEl(rel, rel, { isDir: false, depth: 0, isExpanded: false, sw }) })
     if (hits.length === 0) items.push({ id: 'empty', isRow: false, el: line(`No files match "${tree.filter}".`, { dim: true }, 'notice') })
@@ -678,8 +720,7 @@ export async function renderFiles($: EngineInterface, e: PaneRender, frame: File
     const sw = statusW(rows.map((r) => r.rel))
     rows.forEach((r, i) => {
       if ('more' in r) {
-        const indent = ' '.repeat(Math.min(r.depth * step, maxIndent))
-        items.push({ id: r.rel, isRow: false, el: line(`${indent}${r.more} more`, { dim: true }, `more-${r.rel}`) })
+        items.push({ id: r.rel, isRow: false, el: <Box><Button key={`more-${r.rel}`} plain label={fitEnd(moreLabel(r.more), inner)} onPress={act($, begin)} /></Box> })
         return
       }
       items.push({ id: r.rel, isRow: true, el: () => rowEl(r.rel, r.name, { isDir: r.isDir, depth: r.depth, isExpanded: r.isExpanded, sw }) })
@@ -701,7 +742,9 @@ export async function renderFiles($: EngineInterface, e: PaneRender, frame: File
   lastIds = items.filter((i) => i.isRow).map((i) => i.id)
   const rows = Math.max(0, frame.bodyRows)
   const top = windowTop(mode, ids, selected, rows)
-  return { header, above, body: items.slice(top, top + rows).map(i => typeof i.el === 'function' ? i.el() : i.el), actions, scrollable: items.length > rows }
+  const shown = items.slice(top, top + rows)
+  visible = shown.find(item => item.isRow && item.id === selected)?.id
+  return { header, above, body: shown.map(i => typeof i.el === 'function' ? i.el() : i.el), actions, scrollable: items.length > rows }
 }
 
 export async function clearFileSearch($: EngineInterface): Promise<void> {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { cellWidth, fitEnd, fitPath, padEnd } from './fit.ts'
+import { cellWidth, fitEnd, fitPath, fitRange, padEnd } from './fit.ts'
 
 const SAMPLES = [
   '',
@@ -47,6 +47,19 @@ describe('fitEnd', () => {
       expect(cellWidth(fitEnd(s, w, '...'))).toBeLessThanOrEqual(w)
     }
   })
+})
+
+test('fitRange keeps late source matches visible by cell width without splitting surrogate pairs', () => {
+  const prefix = '📁e\u0301'.repeat(100)
+  const range = [prefix.length, prefix.length + 4] as const
+  expect(fitRange('use\tr', 8, [2, 3])).toBe('use r')
+  expect(fitRange(prefix + 'user', 24, range)).toEndWith('user')
+  for (let width = 0; width <= 120; width++) {
+    const snippet = fitRange(prefix + 'user' + prefix, width, range)
+    expect(cellWidth(snippet)).toBeLessThanOrEqual(width)
+    if (width >= 6) expect(snippet).toContain('user')
+    expect(snippet).not.toMatch(/^…\u0301|[\ud800-\udfff]/u)
+  }
 })
 
 describe('fitPath', () => {

@@ -1,6 +1,8 @@
 import { inputValue, resetInput, inputKey } from './inputs.ts'
 import type { EngineInterface, RenderElement } from 'claude-code'
-import { commitPlan, discard, generateMessage, initRepo, runSteps, snapshot, stage, sync, unstage } from '../../core/git/service.ts'
+import { commitPlan, discard, generateMessage, initRepo, runCommit, runSteps, snapshot, stage, sync, unstage } from '../../core/git/service.ts'
+import { discardRefusal } from '../../core/git/commands.ts'
+import { outsidePaths, sameScope, SCOPE_CHANGED, type CommitScope } from '../../core/git/scope.ts'
 import type { GitSnapshot } from '../../core/git/service.ts'
 import { GitError, git, gitArgv } from '../../core/git/run.ts'
 import type { FileStatus, StatusEntry } from '../../core/git/status.ts'
@@ -278,11 +280,18 @@ async function discardNow($: EngineInterface, paths: readonly string[]): Promise
   const g = await repoOrToast($)
   if (g === null) return
   const wanted = new Set(paths)
-  const entries = g.status.entries.filter((e) => wanted.has(e.path))
   await busy($, 'Discarding…', async () => {
     await setAsk($, null)
     try {
-      await discard(hostFor($, g.root), g.root, entries)
+      const host = hostFor($, g.root)
+      const fresh = await snapshot(host, g.root)
+      const entries = fresh.root === g.root ? fresh.status.entries.filter(e => wanted.has(e.path)) : []
+      const expected = new Map(g.status.entries.map(e => [e.path, e.worktree]))
+      if (entries.length !== wanted.size || entries.some(e => e.worktree !== expected.get(e.path))) {
+        $.ui.toast('Changes have moved. Review them before discarding.')
+        return
+      }
+      await discard(host, g.root, entries)
     } catch (err) {
       $.ui.toast(`Discard failed: ${trimDot(failure(err))}.`)
     }
@@ -293,8 +302,6 @@ function failure(err: unknown): string {
   return err instanceof GitError ? err.firstLine : firstLine(err)
 }
 
-const RUNNING_WHAT: Readonly<Record<string, string>> = { commit: 'Commit', push: 'Push', pull: 'Pull' }
-
 function stillRunning(what: string, err: StillRunning): string {
   return err.interrupted ? `${what} was interrupted.` : `${what} is still running in the background; check the terminal.`
 }
@@ -304,7 +311,7 @@ function stillRunning(what: string, err: StillRunning): string {
  * Files that look sensitive ask first; `confirmed` is what the person said
  * Commit anyway to, and only covers those paths: a new one asks again.
  */
-async function commitNow($: EngineInterface, options: Options, confirmed: readonly string[] | null = null): Promise<void> {
+async function commitNow($: EngineInterface, options: Options, confirmed: readonly string[] | null = null, approvedScope?: CommitScope): Promise<void> {
   if ((await repoOrToast($)) === null) return
   const ui = await readGitUi($)
   const message = ui.message.trim()
@@ -331,37 +338,40 @@ async function commitNow($: EngineInterface, options: Options, confirmed: readon
       $.ui.toast('No changes to commit.')
       return
     }
-    const plan = commitPlan(fresh, { message, mode: ui.mode, smartCommit: options.smartCommit })
+    const plan = commitPlan(fresh, { message, mode: ui.mode, smartCommit: options.smartCommit }, cwd)
     if (plan.refusal !== undefined) {
       await setAsk($, null)
       $.ui.toast(plan.refusal)
       return
     }
+    if (await readCwd($) !== cwd || approvedScope && !plan.scope) {
+      await setAsk($, null)
+      $.ui.toast(SCOPE_CHANGED)
+      return
+    }
+    if (plan.scope && (approvedScope || outsidePaths(plan.scope).length) && !sameScope(plan.scope, approvedScope)) {
+      await setAsk($, { kind: 'commit-scope', scope: plan.scope })
+      return
+    }
     const covered = confirmed !== null && plan.sensitive.every((p) => confirmed.includes(p))
     if (plan.sensitive.length > 0 && !covered) {
-      await setAsk($, { kind: 'sensitive', paths: plan.sensitive })
+      await setAsk($, { kind: 'sensitive', paths: plan.sensitive, ...(plan.scope ? { scope: plan.scope } : {}) })
       return
     }
     await setAsk($, null)
     try {
-      await runHookAware($, fresh.root, plan.steps, plan.viaAgentShell)
+      const root = fresh.root
+      const result = await runCommit(hostFor($, root), plan, steps => runHookAware($, root, steps, plan.viaAgentShell))
       resetInput('message')
-      await updateGitUi($, (u) => ({ ...u, message: '' }))
-      $.ui.toast(ui.mode === 'commit-push' ? 'Committed and pushed.' : 'Committed.')
-    } catch (err) {
-      if (err instanceof StillRunning) {
-        if (err.step === 'commit') {
-          $.ui.toast(stillRunning('Commit', err))
-          return
-        }
-        // The commit landed; only its push is unfinished. The message is spent.
-        resetInput('message')
-      await updateGitUi($, (u) => ({ ...u, message: '' }))
-        $.ui.toast(`Committed. ${stillRunning(RUNNING_WHAT[err.step] ?? 'Push', err)}`)
+      await updateGitUi($, (u) => u.message.trim() === message ? { ...u, message: '' } : u)
+      if ('pushFailure' in result) {
+        const error = result.pushFailure
+        $.ui.toast(`Committed. ${error instanceof StillRunning ? stillRunning('Push', error) : `Push failed: ${trimDot(failure(error))}.`}`)
         return
       }
-      const pushed = err instanceof GitError && err.argv.includes('push') || err instanceof MissingReview && err.pending[0]?.[0] === 'push'
-      $.ui.toast(`${pushed ? 'Push' : 'Commit'} failed: ${trimDot(failure(err))}.`)
+      $.ui.toast(ui.mode === 'commit-push' ? 'Committed and pushed.' : 'Committed.')
+    } catch (err) {
+      $.ui.toast(err instanceof StillRunning ? stillRunning('Commit', err) : `Commit failed: ${trimDot(failure(err))}.`)
     }
   })
 }
@@ -538,17 +548,16 @@ async function keyDiscard($: EngineInterface): Promise<void> {
   if (g === null) return
   const groups = groupsOf(g)
   const t = await selectedTarget($)
-  if (t.group === 'changes') return askDiscardAll($, groups.changes)
-  if (t.row?.group === 'changes') {
-    await setAsk($, { kind: 'discard', paths: [t.row.entry.path], all: false })
-    return
-  }
+  if (t.group === 'changes') return askDiscard($, groups.changes, true)
+  if (t.row?.group === 'changes') return askDiscard($, [t.row], false)
   $.ui.toast(t.row ? 'Unstage that file first to discard it.' : 'Select a change first.')
 }
 
-async function askDiscardAll($: EngineInterface, rows: readonly FileRow[]): Promise<void> {
+async function askDiscard($: EngineInterface, rows: readonly FileRow[], all: boolean): Promise<void> {
   if (rows.length === 0) return
-  await setAsk($, { kind: 'discard', paths: rows.map((r) => r.entry.path), all: true })
+  const reason = discardRefusal(rows.map(row => row.status))
+  if (reason) { $.ui.toast(reason); return }
+  await setAsk($, { kind: 'discard', paths: rows.map((r) => r.entry.path), all })
 }
 
 // ---------------------------------------------------------------------------
@@ -700,6 +709,14 @@ export async function renderGit($: EngineInterface, e: PaneRender, frame: FilesF
         : `${untracked ? 'Delete the untracked file' : 'Discard changes to'} ${fitPath(baseName(one), Math.max(1, inner - 28))}?`
       askText = [q] // destructive: the question carries the emphasis
       askButtons = buttons('ask-buttons', [{ key: 'confirm-discard', label: 'Discard', run: act($, () => discardNow($, ask.paths)) }, cancel])
+    } else if (ask.kind === 'commit-scope') {
+      const outside = outsidePaths(ask.scope)
+      const summary = `${outside.length} outside folder. ${ask.scope.smart ? 'Stage and commit all' : 'Commit staged'} (${ask.scope.paths.length})?`
+      askText = wrapWords([...summary.split(' '), ...outside.map(path => JSON.stringify(path))], inner)
+      askButtons = buttons('ask-buttons', [
+        { key: 'scope-commit', label: 'Commit', run: act($, () => commitNow($, options, null, ask.scope)) }, cancel,
+      ])
+      if (frame.bodyRows <= askButtons.length) askButtons = buttons('ask-buttons', [cancel])
     } else if (ask.kind === 'sensitive') {
       // Names flow onto as many rows as they need; with too few rows the list ends in `+N more`.
       const shown = (k: number) => {
@@ -715,7 +732,7 @@ export async function renderGit($: EngineInterface, e: PaneRender, frame: FilesF
         return []
       }
       askButtons = buttons('ask-buttons', [
-        { key: 'sensitive-commit', label: 'Commit anyway', run: act($, () => commitNow($, options, ask.paths)) },
+        { key: 'sensitive-commit', label: 'Commit anyway', run: act($, () => commitNow($, options, ask.paths, ask.scope)) },
         { ...cancel, key: 'sensitive-cancel' },
       ])
     } else if (ask.kind === 'history') {
@@ -865,7 +882,7 @@ export async function renderGit($: EngineInterface, e: PaneRender, frame: FilesF
         ? [{ key: 'unstage-all', label: 'Unstage all', run: act($, () => unstageRows($, groups.staged)) }]
         : [
             { key: 'stage-all', label: 'Stage all', run: act($, () => stageRows($, groups.changes)) },
-            { key: 'discard-all', label: 'Discard all', run: act($, () => askDiscardAll($, groups.changes)) },
+            ...(discardRefusal(rows.map(row => row.status)) ? [] : [{ key: 'discard-all', label: 'Discard all', run: act($, () => askDiscard($, groups.changes, true)) }]),
           ]
     const base = 2 + cellWidth(name) + 1 + cellWidth(count)
     const actsW = acts.reduce((n, a) => n + 2 + cellWidth(a.label), 0)
@@ -966,7 +983,7 @@ export async function renderGit($: EngineInterface, e: PaneRender, frame: FilesF
     const withRule = 1 + askText.length + askButtons.length <= bodyRows - 1
     const text = askText.length + askButtons.length <= bodyRows ? askText : fitAskText(bodyRows - askButtons.length)
     if (withRule) pinned.push(line('─'.repeat(Math.max(0, inner)), { dim: true }, 'ask-rule'))
-    text.forEach((t, i) => pinned.push(line(t, { color: color('warning') }, ask.kind === 'sensitive' ? `ask-text-${i}` : 'ask-text')))
+    text.forEach((t, i) => pinned.push(line(t, { color: color('warning') }, ask.kind === 'sensitive' || ask.kind === 'commit-scope' ? `ask-text-${i}` : 'ask-text')))
     pinned.push(...askButtons.slice(0, Math.max(1, bodyRows - text.length)))
   }
   const room = bodyRows - pinned.length

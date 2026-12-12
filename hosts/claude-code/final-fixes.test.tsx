@@ -71,7 +71,7 @@ for (const tab of ['files', 'search'] as const) test(`${tab} editor controls ret
         expect(await ui.find({ key: `${tab}-cancel` })).toBeUndefined()
         expect((await ui.find({ key: 'tab-3' }))?.props.hotkey).toBe('3')
       }
-      expect((await ui.find({ key: input }))?.props.value).toBe(control === 'cancel' ? 'other' : '')
+      expect((await ui.find({ key: input }))?.props.value).toBe(tab === 'files' && control === 'cancel' ? 'other' : '')
     }
     await ui.unmount()
   }

@@ -93,6 +93,11 @@ describe('treeRows', () => {
 
 describe('filterRows', () => {
   const all = ['src/user.ts', 'src/api/users.ts', 'README.md', 'docs/guide.md']
+  test('dot components obey the hidden toggle before ranking and .git is always excluded', () => {
+    const files = ['.env', 'src/.private/env.txt', '.git/env.txt', 'visible-env.txt']
+    expect(filterRows(files, 'env', 1)).toEqual(['visible-env.txt'])
+    expect(filterRows(files, 'env', 4, true).sort()).toEqual(['.env', 'src/.private/env.txt', 'visible-env.txt'])
+  })
   test('fuzzy, best first, capped', () => {
     expect(filterRows(all, 'user', 10)[0]).toBe('src/user.ts')
     expect(filterRows(all, 'user', 10)).toHaveLength(2)

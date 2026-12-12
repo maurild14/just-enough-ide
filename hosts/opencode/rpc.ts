@@ -72,7 +72,7 @@ const activity = {
 } as const
 const diffFile = {
   type: 'object', properties: {
-    path: text, origPath: text, binary: flag, added: { type: 'integer', minimum: 0 }, removed: { type: 'integer', minimum: 0 }, change: { enum: ['new', 'deleted'] },
+    path: text, origPath: text, binary: flag, added: { type: 'integer', minimum: 0 }, removed: { type: 'integer', minimum: 0 }, change: { enum: ['new', 'deleted', 'conflict'] },
     hunks: {
       type: 'array', items: {
         type: 'object', properties: {
@@ -93,6 +93,10 @@ const diffFile = {
 const rel = { type: 'object', properties: { rel: text }, required: ['rel'], additionalProperties: false } as const
 const paths = { type: 'object', properties: { paths: strings }, required: ['paths'], additionalProperties: false } as const
 const mode = { enum: ['commit', 'commit-push', 'amend'] } as const
+const commitScope = {
+  type: 'object', properties: { root: text, prefix: text, head: nullableText, oid: nullableText, smart: flag, paths: strings },
+  required: ['root', 'prefix', 'head', 'oid', 'smart', 'paths'], additionalProperties: false,
+} as const
 const pathErrors = { outside_root: empty } as const
 
 const hash = { type: 'string', minLength: 40, maxLength: 40 } as const
@@ -113,7 +117,7 @@ const actionResult = { oneOf: [
 const query = { type: 'object', properties: { text, caseSensitive: flag, regex: flag, wholeWord: flag, include: strings, exclude: strings }, required: ['text', 'caseSensitive', 'regex', 'wholeWord', 'include', 'exclude'], additionalProperties: false } as const
 const match = { type: 'object', properties: { rel: text, line: { type: 'integer', minimum: 1 }, text, ranges: { type: 'array', items: { type: 'array', items: { type: 'integer', minimum: 0 }, minItems: 2, maxItems: 2 } } }, required: ['rel', 'line', 'text', 'ranges'], additionalProperties: false } as const
 const skipped = { type: 'array', items: { type: 'object', properties: { rel: text, reason: { enum: ['binary', 'not-utf8', 'changed', 'case-differs', 'regex-differs', 'outside-root', 'too-large', 'unreadable', 'unsupported-path'] } }, required: ['rel', 'reason'], additionalProperties: false } } as const
-const replacements = { type: 'array', items: { type: 'object', properties: { rel: text, before: text, after: text, count: { type: 'integer', minimum: 1 } }, required: ['rel', 'before', 'after', 'count'], additionalProperties: false } } as const
+const replacements = { type: 'array', items: { type: 'object', properties: { rel: text, before: text, after: text, count: { type: 'integer', minimum: 1 }, lines: { type: 'array', items: { type: 'integer', minimum: 1 } } }, required: ['rel', 'before', 'after', 'count'], additionalProperties: false } } as const
 
 /** One portable JSON Schema contract, shared by the server and a possibly remote TUI. */
 export const JeiRpc = Rpc.define({
@@ -176,13 +180,13 @@ export const JeiRpc = Rpc.define({
     commitPlan: {
       input: { type: 'object', properties: { message: text, mode }, required: ['message', 'mode'], additionalProperties: false },
       output: {
-        type: 'object', properties: { steps: { type: 'array', items: strings }, sensitive: strings, viaAgentShell: flag, refusal: text },
+        type: 'object', properties: { steps: { type: 'array', items: strings }, sensitive: strings, viaAgentShell: flag, refusal: text, scope: commitScope },
         required: ['steps', 'sensitive', 'viaAgentShell'], additionalProperties: false,
       },
     },
     commit: {
-      input: { type: 'object', properties: { message: text, mode, approvedSensitive: strings }, required: ['message', 'mode', 'approvedSensitive'], additionalProperties: false },
-      output: empty,
+      input: { type: 'object', properties: { message: text, mode, approvedSensitive: strings, approvedScope: commitScope }, required: ['message', 'mode', 'approvedSensitive'], additionalProperties: false },
+      output: { type: 'object', properties: { pushError: text }, additionalProperties: false },
     },
     init: { input: empty, output: empty },
     sync: {

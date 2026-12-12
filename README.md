@@ -101,7 +101,7 @@ The same keys on both hosts. On Claude Code, set them in `/config`. On OpenCode,
 | `glyphs` | `auto`, `nerd`, `plain` | `auto` | Icon set |
 | `editorCommand` | text | empty | Command that opens a file; `{path}` and `{line}` are replaced. Empty uses the system default |
 | `commitModel` | text | empty | Model for ✦ Generate; empty uses the host default |
-| `smartCommit` | on / off | on | Commit with nothing staged stages everything first |
+| `smartCommit` | on / off | on | With an empty index, stage all repository changes before committing. Paths outside the open folder require approval. |
 | `graphLimit` | number | 200 | Commits loaded per page in the Graph |
 
 ## Privacy and security

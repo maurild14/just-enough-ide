@@ -1,5 +1,5 @@
 import type { EngineInterface, RenderElement } from 'claude-code'
-import { diffWindow, reviewText, toUnifiedText, type DiffFile } from '../../core/git/diff.ts'
+import { diffWindow, emptyDiffNotice, reviewText, toUnifiedText, type DiffFile } from '../../core/git/diff.ts'
 import { DIFF_MAX_LINES, fileDiff, commitDiff, compareDiff, commitFiles, compare } from '../../core/git/service.ts'
 import { logArgs, parseLog } from '../../core/git/log.ts'
 import { git } from '../../core/git/run.ts'
@@ -155,7 +155,7 @@ export async function renderDiff($: EngineInterface, e: PaneRender, frame: Files
   const plus = file ? `+${file.added}` : ''
   const minus = file ? `${MINUS}${file.removed}` : ''
   const countsW = file ? cellWidth(plus) + 1 + cellWidth(minus) : 0
-  let showCounts = countsW > 0
+  let showCounts = countsW > 0 && file?.change !== 'conflict'
   let showSource = true
   const pathRoom = () => inner - (showCounts ? 2 + countsW : 0) - (showSource ? 3 + cellWidth(source) : 0)
   if (pathRoom() < Math.min(cellWidth(d.path), 12)) showSource = false
@@ -189,7 +189,8 @@ export async function renderDiff($: EngineInterface, e: PaneRender, frame: Files
   if (file === null || (!file.binary && file.hunks.length === 0)) {
     lastTotal = 0
     lastStarts = []
-    return { header, body: [line('No changes.', { dim: true }, 'notice')], actions }
+    const look = file?.change === 'conflict' ? { color: color('warning') } : { dim: true }
+    return { header, body: [line(emptyDiffNotice(file), look, 'notice')], actions }
   }
   if (file.binary) {
     lastTotal = 0

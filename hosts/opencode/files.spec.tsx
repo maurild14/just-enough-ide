@@ -6,6 +6,7 @@ import { createMemo, createSignal, onCleanup } from 'solid-js'
 import { createStore, produce } from 'solid-js/store'
 import { cellWidth } from '../../core/shared/fit.ts'
 import { parseOptions } from '../../core/options.ts'
+import { input, searchFixture, settle } from '../../test/opencode-search.tsx'
 import plugin from '../../tui.ts'
 import { paneMemory } from './pane.tsx'
 import { activityColor } from './colors.ts'
@@ -134,6 +135,31 @@ function fixture(options: Record<string, unknown> = {}) {
     emit(name: string, data: unknown = {}) { for (const fn of listeners.get(name) ?? []) fn({ data }) },
   }
 }
+
+test('Quick Open and the editor use the same final source line, including a trailing terminator', async () => {
+  const f = searchFixture(), r = await f.mount(40, 10)
+  f.openSearch(); await r.flush(); f.key('esc'); f.key('q'); await r.flush()
+  input(r).insertText('app.ts:500'); input(r).submit(); await r.flush()
+  expect(r.captureCharFrame()).toContain('> after')
+  f.key('o'); await r.flush()
+  expect(f.calls.findLast(c => c.method === 'open')?.input).toEqual({ rel: 'src/app.ts', line: 3 })
+})
+
+test('a marked Search preview keeps the late match visible through resizing', async () => {
+  const f = searchFixture(), r = await f.mount(40, 10)
+  const text = 'x'.repeat(100) + 'user'
+  f.handlers.preview = async () => ({ kind: 'markdown', text: text + '\n' })
+  f.openSearch(); await r.flush()
+  input(r).insertText('user'); input(r).submit(); await settle(r)
+  const id = f.calls.findLast(c => c.method === 'searchStart')!.input.id
+  f.emit('searchMatches', { id, sessionID: 'session-a', matches: [{ rel: 'README.md', line: 1, text, ranges: [[100, 104]] }] })
+  input(r).blur(); await r.flush(); f.key('enter'); await r.flush()
+  for (const width of [24, 40, 80, 120]) {
+    f.setWidth(width); r.resize(width, 10); await r.flush()
+    expect(r.captureCharFrame()).toMatch(/> .*user/)
+    expect(r.captureCharFrame()).not.toContain('m source')
+  }
+})
 
 test('Files sorts directories first, expands/collapses and toggles hidden entries', async () => {
   const f = fixture(); const r = await f.mount()
@@ -267,6 +293,19 @@ test('Files preparation busy and stale-root replies cannot open an editor or mut
   expect(f.calls.some(call => call.method === 'fsApply')).toBe(false)
 })
 
+test('a late preparation cannot install a delete confirmation for a filtered-out selection', async () => {
+  const f = fixture(), r = await f.mount(40, 10)
+  let release!: (reply: unknown) => void
+  f.setPrepareReply(new Promise(done => { release = done }))
+  f.key('d'); await r.flush()
+  f.key('f'); await r.flush(); await r.mockInput.typeText('zzzz'); await r.flush()
+  release({ root: '/acme-app', planId: 'late', kind: 'delete', source: 'src', sourceKind: 'dir', parent: '' })
+  await r.flush()
+  expect(r.captureCharFrame()).toContain('No files match')
+  expect(r.renderer.root.findDescendantById('files-operation-confirm')).toBeUndefined()
+  expect(f.calls.some(c => c.method === 'fsApply')).toBe(false)
+})
+
 test('own Files mutations invalidate a retained Quick Open cache while Search is unmounted', async () => {
   const f = fixture()
   for (const key of Object.keys(f.tree)) delete f.tree[key]
@@ -339,13 +378,26 @@ for (const [rel, text] of [
   f.key('esc'); await r.flush(); expect(r.captureCharFrame()).not.toContain(text)
 })
 
-test('code and Markdown are highlighted source; CSV and TSV use padded tables', async () => {
+test('code is highlighted, Markdown toggles source, CSV and TSV use padded tables', async () => {
   const f = fixture(); const r = await f.mount()
   for (const rel of ['src/api/user.ts', 'README.md']) {
     f.select(rel); await r.flush(); f.key('enter'); await r.flush()
     const code = r.renderer.root.findDescendantById('files-code') as CodeRenderable
     expect(code).toBeDefined(); await code.highlightingDone; await r.flush()
-    expect(r.captureCharFrame()).toContain(rel.endsWith('.md') ? '# Guide' : 'export const user = 1')
+    if (rel.endsWith('.md')) {
+      expect(r.captureCharFrame()).toContain('Hello')
+      expect(r.captureCharFrame()).not.toContain('**Hello**')
+      const toggle = async () => {
+        f.key('m'); await r.flush()
+        await (r.renderer.root.findDescendantById('files-code') as CodeRenderable).highlightingDone; await r.flush()
+      }
+      await toggle()
+      expect(r.captureCharFrame()).toContain('Source · README.md')
+      expect(r.captureCharFrame()).toContain('**Hello**')
+      await toggle()
+      expect(r.captureCharFrame()).not.toContain('Source · README.md')
+      expect(r.captureCharFrame()).not.toContain('**Hello**')
+    } else expect(r.captureCharFrame()).toContain('export const user = 1')
     expect(code.filetype).toBe(rel.endsWith('.md') ? 'markdown' : 'typescript')
     if (rel.endsWith('.ts')) expect(r.captureSpans().lines.flatMap((l) => l.spans).some((s) => s.text.includes('export') && s.fg.r > 0.9 && s.fg.b > 0.9 && s.fg.g < 0.1)).toBe(true)
     f.key('esc'); await r.flush()
@@ -438,13 +490,14 @@ test('changed events and newer selections win over delayed listings and previews
   f.emit('changed'); f.emit('changed')
   await r.flush()
   expect(pending).toHaveLength(2)
-  pending[1]!({ entries: [file('fresh.ts')], ignored: [] }); await r.flush()
+  pending[1]!({ entries: [file('fresh.ts'), file('first.ts'), file('second.ts')], ignored: [] }); await r.flush()
   pending[0]!({ entries: [file('stale.ts')], ignored: [] }); await r.flush()
   expect(r.captureCharFrame()).toContain('fresh.ts'); expect(r.captureCharFrame()).not.toContain('stale.ts')
   const previews: ((value: unknown) => void)[] = []
   f.setPreview(() => new Promise((resolve) => previews.push(resolve)))
   f.select('first.ts'); await r.flush(); f.key('enter'); await r.flush()
   f.key('esc'); f.select('second.ts'); await r.flush(); f.key('enter'); await r.flush()
+  expect(f.calls.filter(c => c.method === 'preview').map(c => c.input)).toEqual([{ rel: 'first.ts' }, { rel: 'second.ts' }])
   previews[1]!({ kind: 'binary' }); await r.flush(); previews[0]!({ kind: 'empty' }); await r.flush()
   expect(r.captureCharFrame()).toContain('Binary file — no preview.')
 })
@@ -553,11 +606,59 @@ test('file and rolled-up folder statuses use their theme color and letter', asyn
   }
 })
 
-test('a filter with no matches cannot open the previous selection', async () => {
+test('a filter with no matches cannot target the previous selection', async () => {
   const f = fixture(); const r = await f.mount()
   f.key('f'); await r.flush(); await r.mockInput.typeText('zzzz'); await r.flush()
   expect(r.captureCharFrame()).toContain('No files match "zzzz".')
-  f.key('enter'); await r.flush(); expect(f.calls.some((c) => c.method === 'preview')).toBe(false)
+  f.key('down'); await r.flush()
+  for (const key of ['a', 'o', 'd', 'r', 'm', 'enter']) { f.key(key); await r.flush() }
+  expect(f.prompts).toHaveLength(0)
+  expect(f.calls.some(c => ['open', 'fsPrepare', 'preview'].includes(c.method))).toBe(false)
+  f.key('q'); await r.flush(); f.key('o'); await r.flush()
+  expect(f.calls.at(-1)).toEqual({ method: 'open', input: { rel: 'src' } })
+})
+
+test('hidden and removed paths stop being targets, including during delayed refresh', async () => {
+  const f = fixture()
+  f.tree[''] = [file('.hidden'), file('visible')]
+  const r = await f.mount()
+  f.key('h'); await r.flush(); f.key('up'); f.key('enter'); await r.flush()
+  expect(r.captureCharFrame()).toContain('.hidden')
+  f.key('q'); await r.flush(); f.key('h'); await r.flush(); f.key('o'); await r.flush()
+  expect(f.calls.at(-1)).toEqual({ method: 'open', input: { rel: 'visible' } })
+  let resolve!: (listing: unknown) => void
+  f.setListing(() => new Promise(done => { resolve = done }))
+  f.emit('changed'); await r.flush(); f.key('d'); f.key('o')
+  expect(f.calls.at(-1)?.method).toBe('listDir')
+  resolve({ entries: [file('other')], ignored: [] }); await r.flush()
+  f.key('d'); await r.flush()
+  expect(f.calls.at(-1)?.input).toMatchObject({ source: 'other' })
+})
+
+for (const editing of [true, false]) test(`/jei path reveals a nested file through a retained filter (editing=${editing})`, async () => {
+  const f = fixture(), r = await f.mount(40, 5)
+  f.key('f'); await r.flush(); await r.mockInput.typeText('README'); await r.flush()
+  if (!editing) { f.key('down'); await r.flush() }
+  f.select('src/api/user.ts'); await r.flush()
+  expect(r.captureCharFrame()).toContain('user.ts')
+  expect((r.renderer.root.findDescendantById('files-query') as InputRenderable).value).toBe('')
+  f.key('o'); await r.flush()
+  expect(f.calls.at(-1)).toEqual({ method: 'open', input: { rel: 'src/api/user.ts' } })
+})
+
+test('a capped folder offers the filename filter for paths beyond its visible entries', async () => {
+  const f = fixture()
+  f.tree[''] = Array.from({ length: 502 }, (_, i) => file(`test${String(i).padStart(3, '0')}`))
+  f.setAllFiles(async () => ({ files: ['test500', 'test501'] }))
+  const r = await f.mount(24, 12)
+  f.select('test499'); await r.flush()
+  const lines = r.captureCharFrame().split('\n'), y = lines.findIndex(line => line.includes('2 more · f to filter'))
+  expect(y).toBeGreaterThan(0)
+  await r.mockMouse.click(3, y); await r.flush()
+  await r.mockInput.typeText('500'); await r.flush()
+  expect(r.captureCharFrame()).toContain('test500')
+  f.key('enter'); await r.flush()
+  expect(f.calls.at(-1)).toEqual({ method: 'preview', input: { rel: 'test500' } })
 })
 
 test('malformed Git status data cannot crash the Files renderer', async () => {

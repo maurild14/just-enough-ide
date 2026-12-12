@@ -34,8 +34,8 @@ test('NUL file records pair rename counts and binary nulls without trimming path
 test('argv uses first-parent merge diffs and safe root show options', () => {
   const hash = 'a'.repeat(40)
   expect(commitFilesArgs(hash)[0]).toContain('--diff-merges=first-parent')
-  expect(commitDiffArgs(hash, '-name', false)).toEqual(['diff', '--no-color', '--no-ext-diff', '-M', `${hash}^`, hash, '--', '-name'])
-  expect(commitDiffArgs(hash, 'a', true)).toEqual(['show', '--no-color', '--no-ext-diff', '-M', '--format=', hash, '--', 'a'])
+  expect(commitDiffArgs(hash, '-name', false)).toEqual(['diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-M', `${hash}^`, hash, '--', '-name'])
+  expect(commitDiffArgs(hash, 'a', true)).toEqual(['show', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-M', '--format=', hash, '--', 'a'])
 })
 
 test('real root files, first-parent merge files and renamed file diff', async () => {

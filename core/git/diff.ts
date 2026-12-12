@@ -3,8 +3,20 @@ import { sensitivePaths } from './sensitive.ts'
 
 export type DiffLine = { kind: 'add' | 'del' | 'ctx' | 'meta'; text: string; oldNo?: number; newNo?: number }
 export type Hunk = { header: string; lines: DiffLine[] }
-/** `change` is read from the file headers (`new file mode`, `deleted file mode`, a `/dev/null` side), never from hunk counts. */
-export type DiffFile = { path: string; origPath?: string; binary: boolean; added: number; removed: number; hunks: Hunk[]; change?: 'new' | 'deleted' }
+/** Change kinds come from Git metadata, never from hunk counts. */
+export type DiffFile = { path: string; origPath?: string; binary: boolean; added: number; removed: number; hunks: Hunk[]; change?: 'new' | 'deleted' | 'conflict' }
+
+/** Keep machine-readable paths stable even with diff.noprefix or custom diff prefixes. */
+export const DIFF_OPTIONS = ['--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'] as const
+
+export function emptyDiffNotice(file: DiffFile | null): string {
+  if (!file) return 'No changes.'
+  if (file.change === 'conflict') return 'Unresolved conflict. Open the file to review it.'
+  if (file.change === 'new') return 'New empty file.'
+  if (file.change === 'deleted') return 'Deleted empty file.'
+  if (file.origPath) return `${file.origPath} → ${file.path} · No content changes.`
+  return 'No content changes.'
+}
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 
@@ -194,12 +206,12 @@ export function capDiff(file: DiffFile, maxLines: number): { file: DiffFile; tru
 }
 
 export function workingDiffArgs(path: string, staged: boolean): string[] {
-  return ['diff', '--no-color', '--no-ext-diff', ...(staged ? ['--cached'] : []), '--', path]
+  return ['diff', ...DIFF_OPTIONS, '-M', ...(staged ? ['--cached'] : []), '--', path]
 }
 
 /** `git diff --no-index` exits 1 when the files differ: callers treat exit 1 as success. */
 export function untrackedDiffArgs(path: string, platform: Platform): string[] {
-  return ['diff', '--no-color', '--no-index', '--', platform === 'win32' ? 'NUL' : '/dev/null', path]
+  return ['diff', ...DIFF_OPTIONS, '--no-index', '--', platform === 'win32' ? 'NUL' : '/dev/null', path]
 }
 
 const PREFIX = { add: '+', del: '-', ctx: ' ', meta: '' } as const

@@ -1,6 +1,6 @@
 # Quality
 
-> Purpose: what is built, what is not, and the known tech debt, per area · Status: current · Last reviewed: 2026-10-22
+> Purpose: what is built, what is not, and the known tech debt, per area · Status: current · Last reviewed: 2026-12-11
 
 Update a row in the same commit that changes the area. `git log` is the history; this table is the current snapshot. States: `not built`, `partial`, `built`, `built (debt)`.
 
@@ -79,11 +79,9 @@ Add one row per item, newest first, and delete the row when it is fixed.
 | 2026-10-20 | Release | The temporary Unreleased 0.2 heading must be folded into generated notes and removed in the future release PR (docs/qa.md); no version/configuration change is included now. | low |
 | 2026-10-19 | Git (core) | Publishing and `push -u` always target `origin`; a repository whose only remote has another name fails with git's own error. | low |
 | 2026-10-19 | Git (Claude Code) | Discard plans from the snapshot on screen (OpenCode replans from a fresh one). Safe (`clean -f` never deletes a file that became tracked), but a parity gap. | low |
-| 2026-10-19 | Git (OpenCode) | With the session directory a repository subfolder, the smart commit's `add -A` commits changes outside the visible entries (sensitive paths are still checked repo-wide). The note should say "all changes in the repository". | low |
 | 2026-10-19 | Git (core) | `sync` reads `pull.rebase` and `pull.ff` one after the other; `readHookSignals` runs two git calls and five stats per snapshot (cache per root if refreshes get hot). | low |
 | 2026-10-19 | Git (Claude Code) | Two hooked commits (one left running, then another) could share `JEI_COMMIT_MSG`; the busy guard serializes them and git reads `-F` at start. A guard could refuse a hooked commit while one is left running. | low |
 | 2026-10-19 | Git (Claude Code) | Windows PowerShell 5.1 strips embedded `"` from native arguments, so a hook-run `push -u origin` of a branch name holding `"` would pass a wrong ref (Bash is preferred when listed). | low |
-| 2026-10-19 | Files (Claude Code) | `m` (Markdown source) is offered on every preview but only acts on Markdown; it costs hint room at narrow widths. | low |
 | 2026-10-19 | Files (OpenCode) | `listDir` checks the lexical path only, so an RPC caller can list a symlinked folder outside the root (the TUI never sends one; preview checks the real path). | low |
 | 2026-10-19 | OpenCode | hosts.md says tool names come from `ctx.tool.list()` (the server classifies by id and input only); the loader's `index`/`tui`/`rpc` resolution and an npm-installed load are manual QA. | low |
 | 2026-10-19 | Git (OpenCode) | The commit retry matches the error message `Sensitive files require confirmation.`; a transport that rewrites handler errors would degrade it to an error toast (fails closed). Use a declared RPC error. | low |
@@ -115,3 +113,5 @@ Historical 0.3 Task 4 Windows smoke at `c9c09d6` used cached OpenCode 2.0.32, is
 Final fix-wave live evidence covers exact source commit `6a9c5967a2e7aee346bcf6272d30e0bbb2535db8`: cached OpenCode 2.0.32 on Windows at 80 x 24 with a clean isolated 3,001-file `acme-app`. Actual synchronized Search paints showed result rows with `Searching…` before a later `Results truncated.` paint, exercising the strict native event-location filter. Marked `src/account.ts:1` preview, Back without a restart and the then-present Symbols view was observed. Ctrl-C exit 1 restored terminal modes; both added client/server processes disappeared and baseline processes were unchanged. No model/provider request occurred. Final automated source gates passed 557 Bun tests and 183 Claude native tests; types, docs, validation and the 66-file package dry run passed. Listener/validator warnings and the manual-QA limits above remain; this fixed-size run does not observe live mid-stream cancellation or establish other platforms, themes, provider delivery.
 
 ADR 0026 supersedes ADR 0025: Files searches filenames live and tab 2 searches content on Enter. Symbols services, RPC, state and compatibility conversions are removed (ADR 0027). Query controls have visible spacing and fixed literal, case-insensitive content matching. Native renderer/kit checks supplement the existing search/replacement suites; physical host focus and paint remain manual QA.
+
+ADR 0032 covers nested commit approvals, upstream refresh, safe discard and unstage, pending replacement reviews, visible selections and bounded table formatting. Live key routing, visual theme differences and actual external editor behavior remain manual checks.

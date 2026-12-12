@@ -39,7 +39,7 @@ export function sendText(query: string, matches: readonly Match[], cap = 12_000)
   return text.slice(0, Math.max(0, max - suffix.length - 2)) + (text && max >= suffix.length + 2 ? ', ' : '') + suffix.slice(0, max)
 }
 
-export function replaceAskText(query: SearchQuery, replacement: string, matches: readonly Match[]): string {
+export function replaceAskText(query: SearchQuery, replacement: string, matches: readonly Pick<Match, 'rel' | 'line'>[]): string {
   const head = `Replace ${JSON.stringify(query.text)} with ${JSON.stringify(replacement)} in: `
   const parts: string[] = []
   let length = head.length

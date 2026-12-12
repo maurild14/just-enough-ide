@@ -81,7 +81,7 @@ export async function historyWorld($: Engine, on: On, initial: { hooks?: boolean
   on('ui.copy', (_$, e) => { r.copies.push(e.text); return { value: r.copy ? { isCopied: true as const } : { isCopied: false as const, reason: 'refused' as const } } })
   on('prompt.fill', (_$, e) => { r.fills.push(e.text); return { isFilled: true, text: e.text, cursor: e.text.length } })
   on('ui.toast', (_$, e) => { r.toasts.push(e.text); return { value: undefined } })
-  on('ui.focus', () => ({}))
+  on('ui.focus', { plugin: '*' }, () => ({}))
   on('classic.CwdChanged', () => ({}))
   await $.classic.CwdChanged({ old_cwd: '/work', new_cwd: r.root })
   return r

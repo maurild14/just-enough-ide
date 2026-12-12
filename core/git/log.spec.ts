@@ -26,14 +26,24 @@ test('log argv separates options and literal paths, and requests the paging sent
   expect(args.slice(-4)).toEqual(['--end-of-options', '-x', '--', 'src/a b.ts'])
   expect(args).toContain('--grep=-fix')
   expect(args).toContain('--author=Ana')
-  expect(logArgs({ branch: 'all' }, 1)).toContain('--all')
+  expect(logArgs({ branch: '*' }, 1)).toContain('--all')
+  expect(logArgs({ branch: 'all' }, 1)).not.toContain('--all')
 })
 
 test('filter grammar keeps quoted spaces and ordinary message words', () => {
   expect(parseGraphFilter('author:ana path:"src/a b.ts" fix bug')).toEqual({ author: 'ana', path: 'src/a b.ts', message: 'fix bug' })
-  expect(parseGraphFilter('branch:*')).toEqual({ branch: 'all' })
+  expect(parseGraphFilter('branch:*')).toEqual({ branch: '*' })
+  expect(parseGraphFilter('branch:all')).toEqual({ branch: 'all' })
   expect(parseGraphFilter('')).toEqual({})
   expect(parseGraphFilter("author:'Ana Rivera' branch:feature/ui fix ñ")).toEqual({ author: 'Ana Rivera', branch: 'feature/ui', message: 'fix ñ' })
+})
+
+test('branch:all names a literal branch while branch:* spans refs', async () => {
+  const r = await makeRepo()
+  await r.git('branch', 'all')
+  await r.git('commit', '--allow-empty', '-m', 'feat: only on main')
+  expect((await graph(r.host, r.dir, parseGraphFilter('branch:all'), 5)).commits).toHaveLength(1)
+  expect((await graph(r.host, r.dir, parseGraphFilter('branch:*'), 5)).commits).toHaveLength(2)
 })
 
 test('ordinary apostrophes and quoted field punctuation remain literal', () => {

@@ -5,6 +5,114 @@ import { paneMemory } from './pane.tsx'
 
 const batch = (id: string, text = 'load') => ({ sessionID: 'session-a', id, matches: [{ rel: 'src/app.ts', line: 2, text: `ñ ${text} 界`, ranges: [[2, 2 + text.length]] }] })
 const done = (id: string, extra: object = {}) => ({ sessionID: 'session-a', id, engine: 'rg', error: null, ms: 4, truncated: false, ...extra })
+
+type SearchRenderer = Awaited<ReturnType<ReturnType<typeof searchFixture>['mount']>>
+async function click(r: SearchRenderer, label: string) {
+  const rows = r.captureCharFrame().split('\n'), index = rows.findIndex(row => row.includes(label))
+  expect(index).toBeGreaterThanOrEqual(0)
+  await r.mockMouse.click(rows[index]!.indexOf(label) + 1, index)
+  await r.flush()
+}
+
+async function searchLoad(width = 80, height = 24) {
+  const f = searchFixture(), r = await f.mount(width, height)
+  f.openSearch(); await r.flush(); input(r).insertText('load'); input(r).submit(); await settle(r)
+  const id = f.calls.findLast(c => c.method === 'searchStart')!.input.id
+  f.emit('searchMatches', batch(id)); f.emit('searchDone', done(id)); await r.flush()
+  return { f, r }
+}
+
+test('Cancel restores content and committed globs for the next replacement review', async () => {
+  const { f, r } = await searchLoad()
+  f.key('i'); await r.flush(); input(r, 'search-globs').insertText('src/**'); input(r, 'search-globs').submit(); await settle(r)
+  const id = f.calls.findLast(c => c.method === 'searchStart')!.input.id
+  f.emit('searchMatches', batch(id)); f.emit('searchDone', done(id)); await r.flush()
+  f.key('f'); await r.flush(); input(r).insertText('More'); await r.flush(); await click(r, 'Cancel')
+  expect(input(r).value).toBe('load')
+  f.key('i'); await r.flush(); input(r, 'search-globs').deleteToLineStart(); await r.flush(); f.key('esc'); await r.flush()
+  f.handlers.replacePlan = async () => ({ planId: 'filtered', files: [], skipped: [] })
+  f.key('p'); await r.flush(); input(r, 'search-replacement').insertText('fetch'); input(r, 'search-replacement').submit(); await r.flush()
+  const query = f.calls.findLast(c => c.method === 'replacePlan')!.input.query
+  expect(query.text).toBe('load'); expect(query.include).toEqual(['src/**'])
+  expect(r.captureCharFrame()).toContain('No pending replacements.')
+  expect(r.captureCharFrame()).not.toContain('apply file')
+  f.key('a'); f.key('y'); f.key('enter'); await r.flush()
+  expect(f.prompts).toEqual([]); expect(f.confirms).toEqual([])
+})
+
+test('Clear isolates all four fields and returns focus to content search without an empty send', async () => {
+  const { f, r } = await searchLoad()
+  for (const [key, id] of [['p', 'search-replacement'], ['i', 'search-globs']] as const) {
+    f.key(key); await r.flush(); input(r, id).insertText('other'); await r.flush()
+    await click(r, 'Clear')
+    expect(input(r).value).toBe('load')
+    f.key(key); await r.flush(); expect(input(r, id).value).toBe('')
+    f.key('esc'); await r.flush()
+  }
+  f.key('q'); await r.flush(); input(r).insertText('app'); await r.flush()
+  await click(r, 'Clear')
+  expect(input(r).value).toBe(''); expect(input(r).focused).toBe(true)
+  expect(r.captureCharFrame()).toContain('Quick Open')
+  f.key('esc'); f.key('q'); await r.flush(); expect(input(r).value).toBe('load')
+  f.key('esc'); await r.flush(); await click(r, 'Clear')
+  expect(input(r).value).toBe(''); expect(input(r).focused).toBe(true)
+  f.key('s'); await r.mockInput.typeText('save'); await r.flush()
+  expect(input(r).value).toBe('save')
+  f.key('esc'); f.key('s'); await r.flush()
+  expect(r.captureCharFrame()).not.toContain('send all'); expect(f.prompts).toEqual([])
+})
+
+test('Quick Open quotes spaces in file mentions', async () => {
+  const { f, r } = await searchLoad()
+  f.handlers.quickOpenFiles = async () => ({ files: ['src/my file.ts'] })
+  f.key('q'); await r.flush(); f.key('down'); await r.flush(); f.key('a'); await r.flush()
+  expect(f.prompts.at(-1).value).toBe('@"src/my file.ts" ')
+})
+
+test('compact replacement pins the exact change and blocks shortcuts when it cannot fit', async () => {
+  const { f, r } = await searchLoad(40, 5)
+  f.handlers.replacePlan = async () => ({ planId: 'small', files: [{ rel: 'app.ts', before: 'load\n', after: 'fetchAccount\n', count: 1 }], skipped: [] })
+  f.key('p'); await r.flush(); input(r, 'search-replacement').insertText('fetchAccount'); input(r, 'search-replacement').submit(); await r.flush()
+  expect(r.captureCharFrame()).toContain('"load" → "fetchAccount"')
+  f.key('down'); await r.flush(); expect(r.captureCharFrame()).toContain('fetchAccount')
+  f.setWidth(24); r.resize(24, 5); await r.flush()
+  expect(r.captureCharFrame()).toContain('Enlarge')
+  f.key('enter'); f.key('y'); await r.flush(); expect(f.confirms).toEqual([])
+  f.setWidth(40); r.resize(40, 5); await r.flush()
+  f.key('y'); await r.flush(); expect(f.confirms).toHaveLength(1)
+})
+
+test('a late plan cannot pair an older write with a newer compact edit', async () => {
+  const { f, r } = await searchLoad(40, 5)
+  let finish!: (value: unknown) => void
+  f.handlers.replacePlan = () => new Promise(resolve => { finish = resolve })
+  f.key('p'); await r.flush(); input(r, 'search-replacement').insertText('fetch'); input(r, 'search-replacement').submit(); await r.flush()
+  f.key('p'); await r.flush(); input(r, 'search-replacement').insertText('More'); await r.flush()
+  f.key('esc'); await r.flush()
+  finish({ planId: 'old', files: [{ rel: 'app.ts', before: 'load', after: 'fetch', count: 1 }], skipped: [] })
+  await r.flush()
+  expect(paneMemory(f.ctx)[0].panes['session-a']!.stack).toEqual(['search'])
+  f.key('y'); await r.flush(); expect(f.confirms).toEqual([])
+})
+
+test('expanded diffs show distant edits and Ask follows the remaining reviewed locations', async () => {
+  const { f, r } = await searchLoad(40)
+  const prefix = 'x'.repeat(100)
+  const files = ['a.ts', 'b.ts'].map(rel => ({ rel, before: `${prefix}load\n`, after: `${prefix}fetch\n`, count: 1, lines: [1] }))
+  f.handlers.replacePlan = async () => ({ planId: 'long', files, skipped: [] })
+  f.handlers.replaceApply = async ({ rels }) => ({ written: rels, skipped: [] }); f.confirm(true)
+  f.key('p'); await r.flush(); input(r, 'search-replacement').insertText('fetch'); input(r, 'search-replacement').submit(); await r.flush()
+  expect(r.captureCharFrame()).toContain('load'); expect(r.captureCharFrame()).toContain('fetch')
+  await click(r, 'Collapse diff'); expect(r.captureCharFrame()).not.toContain('fetch')
+  await click(r, 'Expand diff'); expect(r.captureCharFrame()).toContain('fetch')
+  f.key('enter'); await r.flush(); f.key('a'); await r.flush()
+  expect(f.prompts.at(-1).value).toBe('Replace "load" with "fetch" in: b.ts:1')
+  f.key('y'); await r.flush(); f.key('a'); await r.flush()
+  expect(f.prompts).toHaveLength(1)
+  expect(r.captureCharFrame()).toContain('No pending replacements.')
+  expect(r.captureCharFrame()).not.toContain('1 results')
+})
+
 test('exact replacement review displays case skips and preserves remaining files after applying one', async () => {
   const f = searchFixture(), r = await f.mount(80, 40)
   const files = ['src/app.ts', 'src/save.ts'].map(rel => ({ rel, before: 'user User USER\n', after: 'account User USER\n', count: 1 }))
@@ -68,7 +176,8 @@ for (const width of [24, 40, 80, 120]) test(`separate Search tab submits, scroll
   expect(state().selected.search).toBe('match-25')
   expect(r.captureCharFrame()).toContain('26:')
   f.key('enter'); await r.flush()
-  expect(state().preview).toEqual({ rel: 'other/new.ts', line: 26 })
+  expect(f.notices).toEqual([])
+  expect(state().preview).toEqual({ rel: 'other/new.ts', line: 26, range: [0, 8] })
   f.key('q'); await r.flush()
   expect(state().selected.search).toBe('match-25')
   expect(r.captureCharFrame()).toContain('26:')
@@ -134,7 +243,8 @@ test('Replace Ask preserves complete locations and an exact omission count withi
   const matches = Array.from({ length: 2000 }, (_, i) => ({ rel: `src/component-${String(i).padStart(4, '0')}.ts`, line: 123 + i, text: 'load()', ranges: [[0, 4]] }))
   for (let i = 0; i < matches.length; i += 200) f.emit('searchMatches', { sessionID: 'session-a', id, matches: matches.slice(i, i + 200) })
   f.emit('searchDone', done(id)); f.key('p'); await r.flush()
-  f.handlers.replacePlan = async () => ({ planId: 'ask', files: [], skipped: [] })
+  const files = matches.map(m => ({ rel: m.rel, before: 'load', after: 'save', count: 1, lines: [m.line] }))
+  f.handlers.replacePlan = async () => ({ planId: 'ask', files, skipped: [] })
   input(r, 'search-replacement').insertText('save'); input(r, 'search-replacement').submit(); await r.flush(); f.key('a'); await r.flush()
   const text = f.prompts.at(-1).value as string, head = 'Replace "load" with "save" in: '
   expect(text.startsWith(head)).toBe(true); expect(text.length).toBeLessThanOrEqual(12_000)
@@ -316,8 +426,11 @@ test('malformed/unsafe wire paths are refused while colon names, summaries and r
 
 test('Quick Open preserves list selection through preview Back', async () => {
   const f = searchFixture(), r = await f.mount(); f.openSearch(); await r.flush(); f.key('esc'); f.key('q'); await r.flush(); f.key('esc'); f.key('down'); f.key('enter'); await r.flush()
+  expect(f.notices).toEqual([])
   expect(f.calls.findLast(c => c.method === 'preview')!.input.rel).toBe('src/save.ts')
-  f.key('q'); await r.flush(); expect(paneMemory(f.ctx)[0].panes['session-a']!.selected.quickopen).toBe('file-1')
+  f.key('q'); await r.flush(); expect(paneMemory(f.ctx)[0].panes['session-a']!.selected.quickopen).toBe('file-0')
+  f.key('enter'); await r.flush()
+  expect(f.calls.findLast(c => c.method === 'preview')!.input.rel).toBe('src/save.ts')
 })
 
 test('replacement diff keys reach content beyond the first window', async () => {

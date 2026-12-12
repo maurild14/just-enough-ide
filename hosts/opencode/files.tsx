@@ -1,21 +1,22 @@
 import type { RpcClient } from '@opencode/client'
 import type { Plugin } from '@opencode/plugin/tui'
 import { SyntaxStyle, parseColor, RGBA, type CodeRenderable } from '@opentui/core'
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js'
+import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js'
 import type { ActivityLog } from '../../core/activity/log.ts'
 import { shimmerRuns } from '../../core/activity/shimmer.ts'
 import type { FsOp } from '../../core/fsops.ts'
 import { fitTable } from '../../core/files/csv.ts'
 import { iconFor } from '../../core/files/icons.ts'
 import { mentionText } from '../../core/files/mention.ts'
+import { previewLine, sourceLines } from '../../core/files/preview.ts'
 import type { loadPreview } from '../../core/files/service.ts'
-import { filterRows, reveal, treeRows, visibleTreePath } from '../../core/files/tree.ts'
+import { filterRows, moreLabel, reveal, treeRows, visibleTreePath } from '../../core/files/tree.ts'
 import { folderStatus, type FileStatus, type StatusEntry } from '../../core/git/status.ts'
 import type { DirEntry } from '../../core/host.ts'
 import { latest } from '../../core/latest.ts'
 import type { Options } from '../../core/options.ts'
 import { currentView, type PaneAction, type PaneState } from '../../core/pane.ts'
-import { cellWidth, fitEnd, fitPath, padEnd } from '../../core/shared/fit.ts'
+import { cellWidth, fitEnd, fitPath, fitRange, padEnd } from '../../core/shared/fit.ts'
 import { insideRel, nativeRel, joinPath, toPosix } from '../../core/shared/paths.ts'
 import { activityColor } from './colors.ts'
 import { handToAgent } from './hand-off.ts'
@@ -63,29 +64,37 @@ function readPreview(value: unknown): Preview {
   }
 }
 
+/** A slash command can arrive while Files is unmounted or its filter owns the keyboard. */
+export function filesRequest(ctx: Plugin.Context, sessionID: string) {
+  return ctx.storage.memory<{ path?: string }>(`jei.files.request.${sessionID}`, { initial: {} })
+}
+
 export function Files(props: {
   ctx: Plugin.Context; api: RpcClient<typeof JeiRpc>; sessionID: string; cwd: string; options: Options; git: Record<string, unknown>
   state: PaneState; dispatch: (action: PaneAction) => void; activity: ActivityLog; now: number; revision: number
-  width: number; height: number; header: boolean; focused: boolean; bind: (run: (action: string) => void, editing: () => boolean) => void
+  width: number; height: number; header: boolean; focused: boolean; bind: (run: (action: string) => void, editing: () => boolean, enabled: (action: string) => boolean) => void
   refresh: () => Promise<void>
 }) {
   const [saved, save] = props.ctx.storage.memory<{ expanded: string[]; hidden: boolean; query: string; origin?: string; top: number; originTop: number; operation?: FilesEdit; operationBusy?: boolean; revealed?: string }>(`jei.files.${props.sessionID}\0${props.cwd}`, { initial: { expanded: [], hidden: false, query: '', top: 0, originTop: 0 } })
   const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set(saved.expanded))
   const [hidden, setHidden] = createSignal(saved.hidden)
   const [revealed, setRevealed] = createSignal(saved.revealed)
-  const [filtering, setFiltering] = createSignal(saved.query !== '')
   const [editing, setEditing] = createSignal(false)
   let origin: string | undefined = saved.origin
   let originTop = saved.originTop
   const [query, setQuery] = createSignal(saved.query)
+  const filtering = createMemo(() => query() !== '')
+  const [requested, request] = filesRequest(props.ctx, props.sessionID)
   const [listings, setListings] = createSignal(new Map<string, Listing>())
   const [files, setFiles] = createSignal<string[]>([])
   const [filesError, setFilesError] = createSignal(false)
+  const [filesLoaded, setFilesLoaded] = createSignal(false)
   const [loaded, setLoaded] = createSignal(false)
   const [operation, setOperation] = createSignal<FilesEdit | undefined>(saved.operation)
   const [operationRevision, setOperationRevision] = createSignal(0)
   let operationController: AbortController | undefined
   const [preview, setPreview] = createSignal<Preview>()
+  const [markdownSource, setMarkdownSource] = createSignal(false)
   const [previewRel, setPreviewRel] = createSignal('')
   const [top, setTop] = createSignal(0)
   let treeTop = saved.top
@@ -103,8 +112,25 @@ export function Files(props: {
   const theme = () => props.ctx.theme
   const syntax = createMemo(() => SyntaxStyle.fromStyles(Object.fromEntries(Object.entries(theme().syntax ?? {}).map(([name, fg]) => [name, { fg: fg as RGBA }]))))
   createEffect(() => { const style = syntax(); onCleanup(() => style.destroy()) })
-  onCleanup(() => { stopped = true; operationController?.abort(); save(d => { d.expanded = [...expanded()]; d.hidden = hidden(); d.revealed = revealed(); d.query = query(); d.origin = origin; d.top = treeTop; d.originTop = originTop; d.operation = operation()?.working ? undefined : operation() }); props.bind(() => {}, () => false) })
+  onCleanup(() => { stopped = true; operationController?.abort(); save(d => { d.expanded = [...expanded()]; d.hidden = hidden(); d.revealed = revealed(); d.query = query(); d.origin = origin; d.top = treeTop; d.originTop = originTop; d.operation = operation()?.working ? undefined : operation() }); props.bind(() => {}, () => false, () => false) })
 
+  createEffect(() => {
+    const path = requested.path
+    if (path === undefined) return
+    untrack(() => {
+      request(d => { delete d.path })
+      const rel = relOf(path)
+      if (rel === null || visibleTreePath(rel) !== rel) {
+        props.ctx.ui.toast.show({ message: 'That path is outside the visible project.', variant: 'warning' })
+        return
+      }
+      origin = undefined; originTop = 0
+      setEditing(false); setQuery('')
+      setRevealed(rel || undefined)
+      setExpanded(reveal(expanded(), rel))
+      props.dispatch({ type: 'select', view: 'files', id: rel })
+    })
+  })
   createEffect(() => {
     const rel = selected()
     if (rel !== undefined) untrack(() => {
@@ -128,26 +154,41 @@ export function Files(props: {
   createEffect(() => {
     cwd(); props.revision; operationRevision()
     const dirs = ['', ...expanded()]
+    setLoaded(false)
     void loadTree(dirs).then((r) => { if (!stopped && !r.stale) { setListings(r.value); setLoaded(true) } })
   })
-  const loadFiles = latest(async () => strings(record(await props.api.allFiles({})).files).map(relOf).filter((p): p is string => p !== null && p !== '' && !p.split('/').includes('.git')))
+  const loadFiles = latest(async () => strings(record(await props.api.allFiles({})).files).map(relOf).filter((p): p is string => p !== null && p !== ''))
   createEffect(() => {
     cwd(); props.revision; operationRevision()
+    setFilesLoaded(false)
     if (!filtering() && !editing()) return
     setFilesError(false)
-    void loadFiles().then((r) => { if (!stopped && !r.stale) setFiles(r.value) }).catch(() => {
+    void loadFiles().then((r) => { if (!stopped && !r.stale) { setFiles(r.value); setFilesLoaded(true) } }).catch(() => {
       if (!stopped) { setFiles([]); setFilesError(true) }
     })
   })
   const load = latest(async (rel: string | undefined) => rel === undefined ? undefined : readPreview(await props.api.preview({ rel })))
   const previewPath = createMemo(() => isPreview() ? props.state.preview?.rel || previewRel() || selected() : undefined)
-  const targetLine = () => isPreview() ? props.state.preview?.line : undefined
-  const source = createMemo(() => preview()?.text?.split('\n') ?? [])
-  const markedLine = () => targetLine() === undefined ? undefined : Math.max(1, Math.min(source().length, targetLine()!))
+  const targetLine = createMemo(() => isPreview() ? props.state.preview?.line : undefined)
+  const source = createMemo(() => {
+    const text = targetLine() === undefined ? undefined : preview()?.text
+    return text === undefined ? [] : sourceLines(text)
+  })
+  const markedLine = () => previewLine(targetLine(), source().length)
+  const sourceWidth = () => Math.max(0, inner() - 1)
+  const header = () => {
+    if (!isPreview()) return fitPath(toPosix(props.cwd).split('/').pop() || 'Files', inner())
+    const mode = preview()?.kind === 'markdown' && markdownSource() ? 'Source · ' : ''
+    return fitEnd(mode, inner()) + fitPath(previewPath() ?? '', inner() - cellWidth(mode))
+  }
+  const sourceWindow = createMemo(() => source().slice(top(), top() + room()).map((text, i) =>
+    top() + i + 1 === markedLine() ? fitRange(text, sourceWidth(), props.state.preview?.range) : text))
+  createEffect(() => { previewPath(); setMarkdownSource(false) })
   createEffect(() => {
     const rel = previewPath(), line = targetLine()
     if (!rel || line === undefined) { previewTarget = undefined; return }
-    if (preview()?.text !== undefined && (previewTarget?.rel !== rel || previewTarget.line !== line)) { previewTarget = { rel, line }; setTop(markedLine()! - 1) }
+    const marked = markedLine()
+    if (marked !== undefined && (previewTarget?.rel !== rel || previewTarget.line !== marked)) { previewTarget = { rel, line: marked }; setTop(marked - 1) }
   })
   createEffect(() => {
     cwd(); props.revision; operationRevision()
@@ -180,62 +221,82 @@ export function Files(props: {
     return result
   })
   const rows = createMemo(() => {
-    if (filtering() && query()) return filterRows(files().filter((p) => hidden() || !p.split('/').some((s) => s.startsWith('.'))), query(), 200).map((rel) => ({ rel, name: rel, depth: 0, isDir: false, isExpanded: false, status: status().get(rel) ?? null, glow: props.activity.glow(rel, props.now), touched: props.activity.touched(rel) }))
+    if (filtering()) return filterRows(files(), query(), 200, hidden()).map((rel) => ({ rel, name: rel, depth: 0, isDir: false, isExpanded: false, status: status().get(rel) ?? null, glow: props.activity.glow(rel, props.now), touched: props.activity.touched(rel) }))
     return treeRows({ root: props.cwd, expanded: expanded(), listings: new Map([...listings()].map(([rel, l]) => [rel, l.entries])), ignored: new Set([...listings().values()].flatMap((l) => l.ignored)), showHidden: hidden(), status: status(), glow: (rel) => props.activity.glow(rel, props.now), touched: (rel) => props.activity.touched(rel), limit: 500, revealed: revealed() === selected() ? revealed() : undefined })
   })
+  const ready = () => filtering() ? filesLoaded() && !filesError() : loaded() && [...expanded()].every(dir => listings().has(dir))
+  const available = createMemo(() => ready() ? rows().filter(row => !('more' in row)) : [])
   const items = createMemo(() => {
     const result: { rel: string; label: string; row?: ReturnType<typeof treeRows>[number] }[] = []
     if (filtering() && filesError()) return [{ rel: '', label: "Can't list project files." }]
-    if (!loaded()) return [{ rel: '', label: 'Loading…' }]
+    if (!ready()) return [{ rel: '', label: 'Loading…' }]
     const flattened = rows()
     for (const [index, row] of flattened.entries()) {
-      result.push({ rel: row.rel, label: 'more' in row ? `${row.more} more` : row.name, row })
+      result.push({ rel: row.rel, label: 'more' in row ? moreLabel(row.more) : row.name, row })
       if ('isDir' in row && row.isDir && row.isExpanded && (flattened[index + 1]?.depth ?? -1) <= row.depth) {
         result.push({ rel: row.rel + '/', label: listings().get(row.rel)?.failed ? "Can't read this folder." : 'This folder is empty.' })
       }
     }
-    if (!result.length) result.push({ rel: '', label: filtering() && query() ? `No files match "${query()}".` : listings().get('')?.failed ? "Can't read this folder." : 'This folder is empty.' })
+    if (!result.length) result.push({ rel: '', label: filtering() ? `No files match "${query()}".` : listings().get('')?.failed ? "Can't read this folder." : 'This folder is empty.' })
     return result
   })
   createEffect(() => {
-    const available = rows().filter((r) => !('more' in r))
-    if (available.length && (!selected() || (filtering() && query() && !available.some((r) => r.rel === selected())))) props.dispatch({ type: 'select', view: 'files', id: available[0]!.rel })
+    if (isPreview() || operation() || !ready()) return
+    const id = selected()
+    if (available().some(row => row.rel === id)) return
+    const first = available()[0]?.rel ?? ''
+    if ((id ?? '') !== first) props.dispatch({ type: 'select', view: 'files', id: first })
   })
+  const isSelected = (item: ReturnType<typeof items>[number]) => !!item.row && !('more' in item.row) && item.rel === selected()
   const window = createMemo(() => {
-    const all = items(); const index = all.findIndex((r) => r.rel === selected()); const context = room() >= 5 ? 1 : 0
+    const all = items(); const index = all.findIndex(isSelected); const context = room() >= 5 ? 1 : 0
     if (index >= 0) treeTop = Math.min(Math.max(treeTop, index - room() + 1 + context), index - context)
     treeTop = Math.max(0, Math.min(treeTop, all.length - room()))
     return all.slice(treeTop, treeTop + room())
+  })
+  const activeRow = createMemo(() => {
+    const row = window().find(isSelected)?.row
+    return row && !('more' in row) && relOf(row.rel) === row.rel ? row : undefined
   })
   function begin() {
     if (!filtering()) { origin = selected(); originTop = treeTop }
     setEditing(true)
   }
   function clear() {
-    if (origin) props.dispatch({ type: 'select', view: 'files', id: origin })
-    setQuery(''); setFiltering(false); setEditing(false); treeTop = originTop
-    origin = undefined
+    batch(() => {
+      if (origin) props.dispatch({ type: 'select', view: 'files', id: origin })
+      setQuery(''); setEditing(false); treeTop = originTop
+      origin = undefined
+    })
   }
   function change(value: string) {
-    if (!filtering()) { origin = selected(); originTop = treeTop }
-    if (!value && origin) props.dispatch({ type: 'select', view: 'files', id: origin })
-    setQuery(value); setFiltering(value !== '')
-    if (!value) treeTop = originTop
-    else { const first = rows()[0]; if (first && !('more' in first)) props.dispatch({ type: 'select', view: 'files', id: first.rel }) }
+    batch(() => {
+      if (!filtering()) { origin = selected(); originTop = treeTop }
+      setQuery(value)
+      if (!value) treeTop = originTop
+      const id = value ? available()[0]?.rel : origin
+      props.dispatch({ type: 'select', view: 'files', id: id ?? '' })
+    })
   }
   function cancelOperation() {
     operationController?.abort()
     if (!operation()?.working) save(d => { d.operationBusy = false })
     setOperation(undefined); save(d => { d.operation = undefined })
   }
+  function operationSource(kind: FsOp) {
+    if (isPreview()) return
+    if (kind === 'new' && ready() && !filtering() && !available().length && !listings().get('')?.failed) return ''
+    return activeRow()?.rel
+  }
   async function beginOperation(kind: FsOp) {
     if (saved.operationBusy) { props.ctx.ui.toast.show({ message: 'A Files operation is already running.', variant: 'warning' }); return }
+    const root = cwd(), source = operationSource(kind)
+    if (source === undefined) return
     save(d => { d.operationBusy = true })
-    const root = cwd(), source = selected() ?? ''
     operationController = new AbortController()
     try {
       const data = record(await props.api.fsPrepare({ sessionID: props.sessionID, kind, source }, { signal: operationController.signal }))
-      if (stopped || operationController.signal.aborted || cwd() !== root) return
+      if (stopped || operationController.signal.aborted || cwd() !== root || operationSource(kind) !== source) return
       if (data.root !== root || data.kind !== kind || data.source !== source || typeof data.planId !== 'string' || typeof data.parent !== 'string' || !['file', 'dir', null].includes(data.sourceKind as string | null)) throw new Error('Invalid Files operation reply.')
       const next: FilesEdit = { planId: data.planId, root, kind, source, sourceKind: data.sourceKind as FilesEdit['sourceKind'], parent: data.parent, value: kind === 'rename' ? source.slice(source.lastIndexOf('/') + 1) : kind === 'move' ? source : '', working: false }
       setEditing(false); setOperation(next); save(d => { d.operation = next })
@@ -258,7 +319,7 @@ export function Files(props: {
       if (!stopped && operation()?.planId === held.planId && cwd() === held.root && completed) {
         const selected = visibleTreePath(data.rel)
         if (selected !== data.rel) notice = `Operation completed: ${held.kind === 'delete' ? held.source : data.rel}. .git is hidden; showing its parent.`
-        setQuery(''); setFiltering(false); setEditing(false); origin = undefined
+        setQuery(''); setEditing(false); origin = undefined
         setRevealed(selected || undefined)
         setExpanded(reveal(held.kind === 'new' ? expanded() : new Set([...expanded()].filter(rel => rel !== held.source && !rel.startsWith(held.source + '/'))), selected))
         props.dispatch({ type: 'select', view: 'files', id: selected })
@@ -276,8 +337,9 @@ export function Files(props: {
   }
   async function run(action: string) {
     if (operation()) { if (action === 'back') cancelOperation(); else if (action === 'activate' && props.height >= 3) await applyOperation(); return }
+    if (!enabled(action)) return
     const path = previewPath() || ''
-    const rel = isPreview() ? path && !path.includes('\0') && nativeRel('', path, 'linux') === path ? path : null : relOf(selected() || '')
+    const rel = isPreview() ? path && !path.includes('\0') && nativeRel('', path, 'linux') === path ? path : null : activeRow()?.rel
     switch (action) {
       case 'back':
         if (isPreview()) props.dispatch({ type: 'back' })
@@ -286,7 +348,7 @@ export function Files(props: {
       case 'move-up': case 'move-down': {
         const editor = editing()
         setEditing(false)
-        const all = rows().filter((r) => !('more' in r)); const from = all.findIndex((r) => r.rel === selected())
+        const all = available(); const from = all.findIndex((r) => r.rel === selected())
         const next = all[Math.max(0, Math.min(all.length - 1, from + (editor ? 0 : action === 'move-up' ? -1 : 1)))]
         if (next) props.dispatch({ type: 'select', view: 'files', id: next.rel })
         return
@@ -294,9 +356,7 @@ export function Files(props: {
       case 'activate': {
         setEditing(false)
         if (!rel) return
-        const row = rows().find((r) => r.rel === rel)
-        if (filtering() && (filesError() || query() && !row)) return
-        if (row && 'isDir' in row && row.isDir) {
+        if (activeRow()?.isDir) {
           const next = new Set(expanded())
           if (next.has(rel)) next.delete(rel)
           else { next.add(rel); if (listings().get(rel)?.failed) cache.delete(rel) }
@@ -317,18 +377,26 @@ export function Files(props: {
       case 'mention': if (rel) await handToAgent(props.ctx, props.sessionID, mentionText([rel])); return
       case 'open-editor': {
         if (!rel) return
-        const reply = await props.api.open({ rel, ...(targetLine() ? { line: targetLine() } : {}) }) as { refused?: unknown }
+        const line = markedLine()
+        const reply = await props.api.open({ rel, ...(line ? { line } : {}) }) as { refused?: unknown }
         if (typeof reply?.refused === 'string' && !stopped) props.ctx.ui.toast.show({ message: reply.refused, variant: 'warning' })
         return
       }
-      // OpenCode always displays Markdown source, so the shared source action is already satisfied.
-      case 'toggle-markdown-source': return
+      case 'toggle-markdown-source': setMarkdownSource(value => !value); return
     }
   }
   const invoke = (action: string) => {
     void run(action).catch(() => props.ctx.ui.toast.show({ message: 'Unable to complete Files action.', variant: 'error' }))
   }
-  props.bind(invoke, () => !!operation() || !isPreview() && editing())
+  function enabled(action: string) {
+    if (operation()) return action === 'activate' || action === 'back'
+    if (action === 'toggle-markdown-source') return preview()?.kind === 'markdown' && targetLine() === undefined
+    if (isPreview()) return action !== 'open-editor' || targetLine() === undefined || !!preview()
+    if (action === 'new') return operationSource('new') !== undefined
+    if (['activate', 'mention', 'open-editor', 'rename', 'move', 'delete'].includes(action)) return !!activeRow()
+    return true
+  }
+  props.bind(invoke, () => !!operation() || !isPreview() && editing(), enabled)
   const table = createMemo(() => fitTable(preview()?.rows ?? [], inner()))
   const notice = () => {
     switch (preview()?.kind) {
@@ -384,17 +452,19 @@ export function Files(props: {
         <text fg={theme().text.action.primary.base} onMouseDown={clear}> Clear </text>
       </box>
     </Show>
-    <Show when={props.header}><text height={1} flexShrink={0} fg={theme().text.muted}>{' ' + fitPath(isPreview() ? previewPath() || '' : toPosix(props.cwd).split('/').pop() || 'Files', inner())}</text></Show>
+    <Show when={props.header}><text height={1} flexShrink={0} fg={theme().text.muted}>{' ' + header()}</text></Show>
     <box flexGrow={1} minHeight={1} overflow="hidden" flexDirection="column">
-      <Show when={isPreview()} fallback={<For each={window()}>{(item) => <text height={1} flexShrink={0} width={props.width} bg={item.rel === selected() ? rowActivity(item)?.glow ? theme().background?.base : theme().background?.action.primary.base : undefined}
-        onMouseDown={() => { if (item.row && !('more' in item.row)) { props.dispatch({ type: 'select', view: 'files', id: item.rel }); invoke('activate') } }}>
+      <Show when={isPreview()} fallback={<For each={window()}>{(item) => <text height={1} flexShrink={0} width={props.width} bg={isSelected(item) ? rowActivity(item)?.glow ? theme().background?.base : theme().background?.action.primary.base : undefined}
+        onMouseDown={() => { if (!item.row) return; if ('more' in item.row) return begin(); props.dispatch({ type: 'select', view: 'files', id: item.rel }); invoke('activate') }}>
         <span style={{ fg: color(item, true), dim: !!rowActivity(item) && !rowActivity(item)?.glow }}>{rowActivity(item) ? '•' : ' '}</span><Show when={rowActivity(item)?.glow && !(item.row && 'isDir' in item.row && item.row.isDir)} fallback={<span style={{ fg: filtering() && filesError() ? theme().text.feedback.error.base : color(item) }}>{rowText(item)}</span>}>
           <For each={shimmerRuns(rowText(item), props.now)}>{run => <span style={{ fg: color(item, false, run.strength), bold: item.rel === selected() || run.strength >= 0.5 }}>{run.text}</span>}</For>
         </Show><span style={{ fg: statusColor(item) }}>{statusSuffix(item)}</span>
       </text>}</For>}>
         <Show when={targetLine() !== undefined && preview()?.text !== undefined} fallback={<Show when={preview()?.kind === 'code' || preview()?.kind === 'markdown'} fallback={<For each={notice() ? [notice()] : table().slice(top(), top() + room())}>{(line) => <text height={1} flexShrink={0} fg={preview()?.kind === 'error' ? theme().text.feedback.error.base : theme().text.muted}>{' ' + fitEnd(line, inner())}</text>}</For>}>
-          <code id="files-code" ref={(el) => { code = el; el.scrollY = top() }} width={inner()} height={room()} marginLeft={1} content={preview()?.text ?? ''} filetype={preview()?.language ?? (preview()?.kind === 'markdown' ? 'markdown' : undefined)} syntaxStyle={syntax()} wrapMode="char" fg={theme().text.base} conceal={false} />
-        </Show>}><box flexDirection="row" height={room()} overflow="hidden"><text width={2} fg={theme().text.action.primary.base}>{source().slice(top(), top() + room()).map((_, i) => top() + i + 1 === markedLine() ? '> ' : '  ').join('\n')}</text><code id="files-target-code" width={Math.max(0, inner() - 1)} height={room()} content={source().slice(top(), top() + room()).join('\n')} filetype={preview()?.language} syntaxStyle={syntax()} wrapMode="none" fg={theme().text.base} conceal={false} /></box></Show>
+          <Show keyed when={preview()?.kind === 'markdown' && !markdownSource() ? 'rendered' : 'source'}>{(mode: string) =>
+            <code id="files-code" ref={(el) => { code = el; el.scrollY = top() }} width={inner()} height={room()} marginLeft={1} content={preview()?.text ?? ''} filetype={preview()?.language ?? (preview()?.kind === 'markdown' ? 'markdown' : undefined)} syntaxStyle={syntax()} wrapMode="char" fg={theme().text.base} conceal={mode === 'rendered'} />
+          }</Show>
+        </Show>}><box flexDirection="row" height={room()} overflow="hidden"><text width={2} fg={theme().text.action.primary.base}>{sourceWindow().map((_, i) => top() + i + 1 === markedLine() ? '> ' : '  ').join('\n')}</text><code id="files-target-code" width={sourceWidth()} height={room()} content={sourceWindow().join('\n')} filetype={preview()?.language} syntaxStyle={syntax()} wrapMode="none" fg={theme().text.base} conceal={false} /></box></Show>
       </Show>
     </box>
     </Show>

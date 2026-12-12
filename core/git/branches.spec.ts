@@ -55,5 +55,5 @@ test('create validates full commit hashes and compare separates revisions from p
   expect(createPlan('feat/x', hash, false)).toEqual({ steps: [['switch', '-c', 'feat/x', hash]], confirm: null })
   expect(createPlan('feat/x', null, true).confirm).not.toBeNull()
   expect(compareArgs('main', 'feature')).toEqual(['diff', '--name-status', '-z', '-M', '--end-of-options', 'main...feature'])
-  expect(compareDiffArgs('main', 'feature', '-file')).toEqual(['diff', '--no-color', '--no-ext-diff', '-M', '--end-of-options', 'main...feature', '--', '-file'])
+  expect(compareDiffArgs('main', 'feature', '-file')).toEqual(['diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', '-M', '--end-of-options', 'main...feature', '--', '-file'])
 })

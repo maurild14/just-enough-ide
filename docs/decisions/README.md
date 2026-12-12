@@ -1,6 +1,6 @@
 # Decisions
 
-> Purpose: the format and index of JEI's architecture decision records (ADRs) · Status: current · Last reviewed: 2026-10-21
+> Purpose: the format and index of JEI's architecture decision records (ADRs) · Status: current · Last reviewed: 2026-12-11
 
 An ADR records one decision that changes a rule or a structure, so a later reader (human or agent) knows why. Source: `PRD.md` §13 (decisions log).
 
@@ -46,3 +46,4 @@ An ADR records one decision that changes a rule or a structure, so a later reade
 | 0029 | [Canonical filesystem identity](0029-canonical-path-identity.md) | Separate lexical aliases from exact canonical metadata containment across Files, preview, Search and Replace. |
 | 0030 | [Native editing and activity rows](0030-native-editing-and-activity-rows.md) | Stable native input seeds, restored list focus, transient reads and selected-row activity tint. |
 | 0031 | [Visible pane and gradient activity](0031-visible-pane-and-gradient-activity.md) | Preserve JEI against automatic diff opening and share a directional activity gradient across hosts. |
+| 0032 | [Review and selection](0032-review-and-selection.md) | Bind actions to visible selections, pending replacements and approved Git paths. |

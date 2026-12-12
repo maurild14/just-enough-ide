@@ -9,7 +9,7 @@ import { ActivityLog } from '../../core/activity/log.ts'
 import { ACTIVITY_FRAME_MS } from '../../core/activity/shimmer.ts'
 import { initialPane, reducePane } from '../../core/pane.ts'
 import { cellWidth } from '../../core/shared/fit.ts'
-import { hintLine } from '../../core/keys.ts'
+import { hintLine, KEYS } from '../../core/keys.ts'
 import plugin from '../../tui.ts'
 import { paneMemory } from './pane.tsx'
 
@@ -46,7 +46,7 @@ for (const width of [24, 40, 80, 120]) test(`Files keeps its old hint threshold 
   const f = fixture(); const r = await f.mount(width, 5)
   for (const [key, view] of [['1', 'files'], ['2', 'search']] as const) {
     f.key('esc'); f.key(key); await r.flush()
-    const hint = hintLine(view, width)
+    const hint = hintLine(view, width, KEYS[view].filter(key => key.action !== 'send-all'))
     if (view === 'files') expect(r.captureCharFrame().trimEnd().split('\n').at(-1)).not.toBe(hint)
     else expect(r.captureCharFrame().trimEnd().split('\n').at(-1)).toBe(hint)
     r.resize(width, 10); await r.flush()
@@ -200,7 +200,7 @@ test('Esc dispatches core back from a nested view and keeps the selected path', 
   const [, update] = paneMemory(f.ctx)
   update((draft) => { draft.panes['session-a'] = reducePane(initialPane('files'), { type: 'preview', rel: 'src/app.ts' }) })
   const r = await f.mount()
-  expect(f.layers.flatMap((l) => l().commands ?? []).filter((c) => c.bind === 'm').map(c => c.title)).toEqual(['source'])
+  expect(f.layers.flatMap((l) => l().commands ?? []).some((c) => c.bind === 'm')).toBe(false)
   f.key('esc')
   await r.flush()
   const commands = f.layers.flatMap((l) => l().commands ?? [])

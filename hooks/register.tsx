@@ -2,7 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import { parseJeiArgument } from '../core/command.ts'
 import { currentView, reducePane } from '../core/pane.ts'
 import { parseOptions } from '../core/options.ts'
-import { reveal } from '../core/files/tree.ts'
+import { reveal, visibleTreePath } from '../core/files/tree.ts'
 import { projectRel } from '../core/shared/paths.ts'
 import { TAB_NAMES } from '../core/shared/tabs.ts'
 import { refreshGit, registerActivity } from '../hosts/claude-code/activity.ts'
@@ -105,6 +105,7 @@ export const register: Register = (on, raw) => {
     if (arg.reveal !== undefined) {
       rel = projectRel(await readCwd($), arg.reveal)
       if (rel === null) return { text: 'That path is outside the project.' }
+      if (visibleTreePath(rel) !== rel) return { text: 'The .git directory is hidden.' }
     }
     const tab = arg.tab ?? 'files'
     await stopSearch($)
@@ -112,7 +113,7 @@ export const register: Register = (on, raw) => {
     if (tab === 'search') await updateSearch($, await readCwd($), s => ({ ...s, editing: 'query' }))
     if (rel) {
       const id = rel
-      await updateTree($, (t) => ({ ...t, expanded: [...reveal(new Set(t.expanded), id)] }))
+      await updateTree($, t => ({ ...t, filter: '', filtering: false, editing: false, origin: undefined, revealed: id, expanded: [...reveal(new Set(t.expanded), id)] }))
       await updatePane($, (s) => reducePane(s, { type: 'select', view: 'files', id }))
     }
     const opened = await openPane($)
@@ -140,7 +141,7 @@ export const register: Register = (on, raw) => {
     // A native arrow can finish its old ring move after Down removed Cancel.
     if (e.element === 'files-cancel' && !(await readTree($)).editing) {
       const pane = await readPane($)
-      if (currentView(pane) === 'files' && pane.selected.files !== undefined) e = { ...e, element: `row-${pane.selected.files}` }
+      if (currentView(pane) === 'files' && pane.selected.files) e = { ...e, element: `row-${pane.selected.files}` }
     }
     focusInput(e.element)
     const element = inputId(e.element)

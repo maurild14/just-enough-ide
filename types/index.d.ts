@@ -20,7 +20,7 @@ export type JeiPane = {
   stack: JeiView[]
   selected: Partial<Record<JeiView, string>>
   recent: string[]
-  preview?: { rel: string; line?: number }
+  preview?: { rel: string; line?: number; range?: [number, number] }
   diff?: { path: string; source: JeiDiffSource }
 }
 
@@ -56,13 +56,14 @@ export type JeiPreview = { rel: string; source: boolean; top: number; line?: num
 
 export type JeiSearch = {
   draft?: string
+  globDraft?: string
   text: string; caseSensitive: boolean; regex: boolean; wholeWord: boolean; globs: string; replacement: string
   quickText?: string
   subject?: Partial<Record<'search' | 'quickopen' | 'search.replace', string>>
   editing: 'query' | 'globs' | 'replacement' | null
   matches: { rel: string; line: number; text: string; ranges: [number, number][] }[]
   summary: string; engine: 'rg' | 'git grep'; busy: boolean
-  plan: { rel: string; before: string; after: string; count: number }[]
+  plan: { rel: string; before: string; after: string; count: number; lines?: number[] }[]
   skipped: { rel: string; reason: 'binary' | 'not-utf8' | 'changed' | 'case-differs' | 'regex-differs' | 'outside-root' | 'too-large' | 'unreadable' | 'unsupported-path' }[]
   expanded: string[]; top: number; confirm: string[] | null
 }
@@ -87,10 +88,13 @@ export type JeiGit =
 /** core/git/commands.ts CommitMode: what the Commit button does. */
 export type JeiCommitMode = 'commit' | 'commit-push' | 'amend'
 
+export type JeiCommitScope = { root: string; prefix: string; head: string | null; oid: string | null; smart: boolean; paths: string[] }
+
 /** An inline question in the Git tab, answered by its Buttons. */
 export type JeiAsk =
   | { kind: 'discard'; paths: string[]; all: boolean }
-  | { kind: 'sensitive'; paths: string[] }
+  | { kind: 'commit-scope'; scope: JeiCommitScope }
+  | { kind: 'sensitive'; paths: string[]; scope?: JeiCommitScope }
   | { kind: 'divergence' }
   | { kind: 'sync-review'; root: string; pending: string[][]; choice?: 'merge' | 'rebase' }
   | { kind: 'history'; root: string; operation: 'checkout' | 'revert' | 'switch' | 'create'; target: string; start: string | null; confirm: string }

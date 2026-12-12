@@ -5,11 +5,21 @@ export function stageArgs(paths: readonly string[]): string[] {
   return paths.length === 0 ? [] : ['add', '--', ...paths]
 }
 
-export function unstageArgs(paths: readonly string[]): string[] {
-  return paths.length === 0 ? [] : ['restore', '--staged', '--', ...paths]
+export function unstageArgs(paths: readonly string[], unborn = false): string[] {
+  // The path form of reset uses the empty tree before HEAD exists and never writes the worktree.
+  if (paths.length === 0) return []
+  return unborn ? ['reset', '--', ...paths] : ['restore', '--staged', '--', ...paths]
 }
 
 export type DiscardPlan = { restore: string[]; clean: string[] }
+
+/** Refuse a whole group before confirmation if any file needs manual handling. */
+export function discardRefusal(statuses: readonly StatusEntry['worktree'][]): string | null {
+  if (statuses.includes('conflicted')) return 'Resolve conflicts first. Discard cannot resolve them.'
+  if (statuses.includes('added')) return 'Reset the intent-to-add entry in Git before discarding.'
+  if (statuses.some(s => s !== 'modified' && s !== 'deleted' && s !== 'untracked')) return 'Review this change in Git before discarding.'
+  return null
+}
 
 /**
  * Routes entries by worktree status: untracked goes to `clean`, worktree

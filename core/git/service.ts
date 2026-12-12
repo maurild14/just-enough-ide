@@ -2,14 +2,15 @@ import type { Host } from '../host.ts'
 import { creationAction, parseReflog, type Candidate, type ReflogBoundary } from './agent.ts'
 import { assertCommitHash, checkoutArgs, commitDiffArgs, commitFilesArgs, commitWebUrl, parseCommitFiles, revertArgs, type CommitFile } from './commit.ts'
 import { branchesArgs, compareArgs, compareDiffArgs, createPlan, defaultBase, parseBranches, switchPlan, type Branch, type SwitchPlan } from './branches.ts'
-import { commitSteps, discardArgs, discardPlan, stageArgs, unstageArgs } from './commands.ts'
+import { commitSteps, discardArgs, discardPlan, discardRefusal, stageArgs, unstageArgs } from './commands.ts'
 import type { CommitMode } from './commands.ts'
-import { capDiff, omitSensitive, parseNumstat, parseUnifiedDiff, untrackedDiffArgs, workingDiffArgs } from './diff.ts'
+import { DIFF_OPTIONS, capDiff, omitSensitive, parseNumstat, parseUnifiedDiff, untrackedDiffArgs, workingDiffArgs } from './diff.ts'
 import type { DiffFile } from './diff.ts'
 import { readHookSignals, usesHooks } from './hooks.ts'
 import { cleanMessage, commitPrompt } from './message.ts'
 import { GIT_ENV, GitError, git, gitArgv } from './run.ts'
 import { sensitivePaths } from './sensitive.ts'
+import { commitPaths, commitScope, sameScope, type CommitScope } from './scope.ts'
 import { STATUS_ARGS, isRepo, parseStatus } from './status.ts'
 import type { BranchInfo, RepoStatus, StatusEntry } from './status.ts'
 import { isDivergence, resolveDivergence, syncSteps } from './sync.ts'
@@ -177,7 +178,7 @@ export async function revert(host: Host, root: string, hash: string, confirmed =
 export async function graph(host: Host, root: string, filter: GraphFilter, count: number): Promise<{ commits: LogCommit[]; more: boolean }> {
   if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(count + 1)) throw new Error('Invalid graph count.')
   let branch = filter.branch
-  if (branch !== undefined && branch !== 'all') {
+  if (branch !== undefined && branch !== '*') {
     branch = await resolveBranch(host, root, branch)
   } else if (branch === undefined) {
     try { await git(host, root, ['rev-parse', '--verify', '--quiet', 'HEAD']) }
@@ -304,13 +305,24 @@ export async function stage(host: Host, root: string, paths: readonly string[]):
   if (args.length > 0) await git(host, root, args)
 }
 
-export async function unstage(host: Host, root: string, paths: readonly string[]): Promise<void> {
-  const args = unstageArgs(paths)
-  if (args.length > 0) await git(host, root, args)
+export async function unstage(host: Host, root: string, paths: readonly string[], prefix = ''): Promise<void> {
+  if (paths.length === 0) return
+  const { entries, branch } = await readStatus(host, root)
+  const selected = new Set(paths)
+  const targets = new Set(paths)
+  for (const entry of entries) {
+    if (entry.index !== 'renamed' || !entry.origPath || !selected.has(entry.path) && !selected.has(entry.origPath)) continue
+    targets.add(entry.origPath)
+    targets.add(entry.path)
+  }
+  if (prefix && [...targets].some(p => !p.startsWith(prefix + '/'))) throw refusal(root, [], 'Open the repository root to unstage this rename.')
+  await git(host, root, unstageArgs([...targets], branch.oid === null))
 }
 
 /** Callers confirm first. Restores modified/deleted files and deletes untracked ones. */
 export async function discard(host: Host, root: string, entries: readonly StatusEntry[]): Promise<void> {
+  const reason = discardRefusal(entries.map(e => e.worktree))
+  if (reason) throw refusal(root, [], reason)
   await runSteps(host, root, discardArgs(discardPlan(entries)))
 }
 
@@ -318,7 +330,7 @@ export async function fileDiff(
   host: Host,
   root: string,
   path: string,
-  opts: { staged: boolean; untracked: boolean },
+  opts: { staged: boolean; untracked: boolean; prefix?: string },
 ): Promise<{ file: DiffFile | null; truncated: boolean }> {
   let text: string
   if (opts.untracked) {
@@ -328,9 +340,20 @@ export async function fileDiff(
     if (res.exitCode !== 0 && res.exitCode !== 1) throw new GitError(argv, res)
     text = res.stdout
   } else {
-    text = (await git(host, root, workingDiffArgs(path, opts.staged))).stdout
+    const entry = (await readStatus(host, root)).entries.find(e => e.path === path)
+    if (entry?.worktree === 'conflicted') {
+      // Combined diffs describe multiple parents. Do not present them as a clean unified diff.
+      return { file: { path, change: 'conflict', binary: false, added: 0, removed: 0, hunks: [] }, truncated: false }
+    }
+    const args = workingDiffArgs(path, opts.staged)
+    if (entry?.origPath && (opts.staged ? entry.index : entry.worktree) === 'renamed') {
+      if (opts.prefix && !entry.origPath.startsWith(opts.prefix + '/')) throw refusal(root, [], 'Open the repository root to review this rename.')
+      args.push(entry.origPath)
+    }
+    text = (await git(host, root, args)).stdout
   }
-  const file = parseUnifiedDiff(text)[0]
+  const files = parseUnifiedDiff(text)
+  const file = opts.untracked ? files[0] : files.find(f => f.path === path)
   if (file === undefined) return { file: null, truncated: false }
   return capDiff(file, DIFF_MAX_LINES)
 }
@@ -340,7 +363,7 @@ export async function fileDiff(
  * Files that look sensitive (`sensitive.ts`) go by name only: their contents never reach the model.
  */
 export async function generateMessage(host: Host, root: string, model: string, stagedCount: number): Promise<string> {
-  const args = ['diff', '--no-color', '--no-ext-diff', ...(stagedCount > 0 ? ['--cached'] : [])]
+  const args = ['diff', ...DIFF_OPTIONS, ...(stagedCount > 0 ? ['--cached'] : [])]
   let diff = omitSensitive((await git(host, root, args)).stdout)
   if (stagedCount === 0) {
     // Untracked files are not in `git diff`; list them so a new-files-only change is not empty.
@@ -352,7 +375,7 @@ export async function generateMessage(host: Host, root: string, model: string, s
 
 export const CONFLICTS_REFUSAL = 'Resolve conflicts first.'
 
-export type CommitPlan = { steps: string[][]; sensitive: string[]; viaAgentShell: boolean; refusal?: string }
+export type CommitPlan = { steps: string[][]; sensitive: string[]; viaAgentShell: boolean; refusal?: string; scope?: CommitScope }
 
 /**
  * Steps for a commit plus the sensitive paths the commit would include: everything when the smart commit
@@ -363,6 +386,7 @@ export type CommitPlan = { steps: string[][]; sensitive: string[]; viaAgentShell
 export function commitPlan(
   snap: Extract<GitSnapshot, { root: string }>,
   input: { message: string; mode: CommitMode; smartCommit: boolean },
+  cwd = snap.root,
 ): CommitPlan {
   const { entries, branch } = snap.status
   if (entries.some((e) => e.index === 'conflicted' || e.worktree === 'conflicted')) {
@@ -372,8 +396,36 @@ export function commitPlan(
   const publish = input.mode === 'commit-push' && branch.upstream === null && branch.head !== null ? branch.head : undefined
   const steps = commitSteps({ ...input, stagedCount: staged.length, ...(publish === undefined ? {} : { publish }) })
   const addsAll = steps.some((s) => s[0] === 'add')
-  const committed = addsAll ? entries : staged
-  return { steps, sensitive: sensitivePaths(committed.map((e) => e.path)), viaAgentShell: snap.hooks }
+  const paths = commitPaths(addsAll ? entries : staged)
+  const scope = commitScope(snap.root, cwd, branch, addsAll, paths)
+  if (scope?.smart) {
+    if (!scope.paths.length) return { steps: [], sensitive: [], viaAgentShell: snap.hooks, refusal: 'No changes to commit.' }
+    // Do not sweep a newly arriving sibling into the index between review and staging.
+    steps[0]!.push('--', ...scope.paths)
+  }
+  return { steps, sensitive: sensitivePaths(paths), viaAgentShell: snap.hooks, ...(scope ? { scope } : {}) }
+}
+
+/** A successful commit consumes the message, even when the subsequent push is refused. */
+export async function runCommit(host: Host, plan: CommitPlan, run: StepsRunner): Promise<{ committed: true; pushFailure?: unknown }> {
+  if (plan.refusal || !plan.steps.some(step => step[0] === 'commit')) throw new Error(plan.refusal ?? 'No commit to run.')
+  const steps = [...plan.steps]
+  const push = steps.at(-1)?.[0] === 'push' ? steps.pop() : undefined
+  const scope = plan.scope
+  if (scope?.smart) {
+    await run([steps.shift()!])
+    const { entries, branch } = await readStatus(host, scope.root)
+    const paths = commitPaths(entries.filter(e => e.index !== null)).sort()
+    if (!sameScope(scope, { ...scope, head: branch.head, oid: branch.oid, paths })) {
+      throw new Error('Changes staged, but the index changed. Review it before committing.')
+    }
+  }
+  await run(steps)
+  if (push) {
+    try { await run([push]) }
+    catch (pushFailure) { return { committed: true, pushFailure } }
+  }
+  return { committed: true }
 }
 
 /** Runs steps in order; the first failing step throws its `GitError` and the rest are skipped. */
@@ -406,18 +458,25 @@ export async function sync(
   choice?: 'merge' | 'rebase',
   run: (steps: string[][]) => Promise<void> = (steps) => runSteps(host, root, steps),
 ): Promise<{ ok: true } | { ok: false; divergence: true } | { ok: false; error: string }> {
-  let steps: string[][]
-  if (choice !== undefined) {
-    steps = resolveDivergence(choice)
-  } else {
-    const cfg: PullConfig = {
-      rebase: await configValue(host, root, 'pull.rebase'),
-      ff: await configValue(host, root, 'pull.ff'),
-    }
-    steps = syncSteps(cfg, branch)
-    if (steps.length === 0) return { ok: false, error: 'Detached HEAD: check out a branch to sync.' }
-  }
+  if (branch.head === null) return { ok: false, error: 'Detached HEAD: check out a branch to sync.' }
   try {
+    let steps: string[][]
+    if (choice !== undefined) {
+      steps = resolveDivergence(choice)
+    } else {
+      // Tracking refs only describe the last fetch. Refresh them on explicit Sync, never in the background.
+      if (branch.upstream !== null) {
+        await run([['fetch']])
+        const fresh = parseStatus((await git(host, root, [...STATUS_ARGS, '--ahead-behind'])).stdout).branch
+        if (fresh.head !== branch.head || fresh.upstream !== branch.upstream) return { ok: false, error: 'The branch or upstream changed. Start Sync again.' }
+        branch = fresh
+      }
+      const cfg: PullConfig = {
+        rebase: await configValue(host, root, 'pull.rebase'),
+        ff: await configValue(host, root, 'pull.ff'),
+      }
+      steps = syncSteps(cfg, branch)
+    }
     await run(steps)
     return { ok: true }
   } catch (err) {

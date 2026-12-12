@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { FakeHost, cleanup, configure, gitIn, makeRepo, makeTemp } from '../../test/fake-host.ts'
+import { FakeHost, cleanup, configure, gitIn, makeRepo, makeTemp, writeFiles } from '../../test/fake-host.ts'
+import { emptyDiffNotice } from './diff.ts'
 import { GitError, git } from './run.ts'
-import { REVERT_MERGE_REFUSAL, branches, checkout, commitPlan, compare, compareDiff, createBranch, discard, fetchAll, fileDiff, generateMessage, initRepo, revert, runSteps, snapshot, stage, switchBranch, sync, unstage, validBranchName, webUrl } from './service.ts'
+import { REVERT_MERGE_REFUSAL, branches, checkout, commitDiff, commitPlan, compare, compareDiff, createBranch, discard, fetchAll, fileDiff, generateMessage, initRepo, revert, runCommit, runSteps, snapshot, stage, switchBranch, sync, unstage, validBranchName, webUrl } from './service.ts'
 import type { GitSnapshot } from './service.ts'
 
 afterEach(cleanup)
@@ -230,6 +231,38 @@ test('stage and unstage round-trip; empty input runs no git', async () => {
   expect(r.host.calls.length).toBe(before)
 })
 
+test('unstage before the initial commit never overwrites a newer worktree copy', async () => {
+  const r = await makeRepo({ 'a.txt': 'staged', 'b.txt': 'keep' }, 0)
+  await stage(r.host, r.dir, ['a.txt', 'b.txt'])
+  r.write('a.txt', 'edited')
+  await unstage(r.host, r.dir, ['a.txt'])
+  expect(await r.git('diff', '--cached', '--name-only')).toBe('b.txt')
+  expect(readFileSync(join(r.dir, 'a.txt'), 'utf8')).toBe('edited')
+})
+
+test('rename diff and unstage include both literal names while preserving unrelated index entries', async () => {
+  const r = await makeRepo({ '[old].txt': 'one\ntwo\n', 'b.txt': 'keep' })
+  await r.git('mv', '[old].txt', './-new.txt')
+  r.write('b.txt', 'staged')
+  await stage(r.host, r.dir, ['b.txt'])
+  const { file } = await fileDiff(r.host, r.dir, '-new.txt', { staged: true, untracked: false })
+  expect(file).toMatchObject({ path: '-new.txt', origPath: '[old].txt', added: 0, removed: 0 })
+  expect(emptyDiffNotice(file)).toContain('[old].txt → -new.txt')
+  await unstage(r.host, r.dir, ['-new.txt'])
+  expect(await r.git('diff', '--cached', '--name-only')).toBe('b.txt')
+  expect(readFileSync(join(r.dir, '-new.txt'), 'utf8')).toBe('one\ntwo\n')
+})
+
+test('intent-to-add blocks the complete discard before any other change is lost', async () => {
+  const r = await makeRepo({ 'a.txt': 'original' })
+  r.write('a.txt', 'changed')
+  r.write('b.txt', 'new')
+  await r.git('add', '-N', 'b.txt')
+  await expect(discard(r.host, r.dir, (await snap(r)).status.entries)).rejects.toThrow('intent-to-add')
+  expect(readFileSync(join(r.dir, 'a.txt'), 'utf8')).toBe('changed')
+  expect(readFileSync(join(r.dir, 'b.txt'), 'utf8')).toBe('new')
+})
+
 test('discard removes untracked files and restores modified ones', async () => {
   const r = await makeRepo({ 'a.txt': 'x\n' })
   r.write('a.txt', 'changed\n')
@@ -248,6 +281,18 @@ test('fileDiff: untracked is all additions (exit 1 is success)', async () => {
   expect(file?.path).toBe('u.txt')
   const lines = file?.hunks.flatMap((h) => h.lines) ?? []
   expect(lines.map((l) => l.kind)).toEqual(['add', 'add'])
+  r.write('blank.txt', '')
+  const blank = await fileDiff(r.host, r.dir, 'blank.txt', { staged: false, untracked: true })
+  expect(emptyDiffNotice(blank.file)).toBe('New empty file.')
+})
+
+test('a deleted file can be opened from history even when diff.noprefix is configured', async () => {
+  const r = await makeRepo({ 'a/name here.txt': 'line\n' })
+  await r.git('config', 'diff.noprefix', 'true')
+  await r.git('rm', 'a/name here.txt')
+  await r.git('commit', '-m', 'chore: remove file')
+  const hash = await r.git('rev-parse', 'HEAD')
+  expect((await commitDiff(r.host, r.dir, hash, 'a/name here.txt')).file).toMatchObject({ change: 'deleted', removed: 1 })
 })
 
 test('fileDiff: working and staged, and a cap at 5000 lines', async () => {
@@ -275,6 +320,24 @@ test('commitPlan flags .env under smart commit, and runSteps commits as Ana', as
   expect(plan.viaAgentShell).toBe(false)
   await runSteps(r.host, r.dir, plan.steps)
   expect(await r.git('log', '-1', '--format=%an <%ae>|%s')).toBe('Ana Rivera <ana@example.com>|feat: x')
+})
+
+test('a nested smart commit stages only reviewed paths and stops if the resulting index differs', async () => {
+  const r = await makeRepo({ 'src/app.ts': 'original' })
+  const plan = async () => commitPlan(await snap(r), { message: 'feat: nested', mode: 'commit', smartCommit: true }, join(r.dir, 'src'))
+  r.write('src/app.ts', 'reviewed')
+  const initial = await plan()
+  r.write('later.txt', 'unexpected')
+  await runCommit(r.host, initial, steps => runSteps(r.host, r.dir, steps))
+  expect(await r.git('status', '--short')).toBe('?? later.txt')
+  const before = await r.git('rev-parse', 'HEAD')
+  await expect(runCommit(r.host, await plan(), async steps => {
+    await runSteps(r.host, r.dir, steps)
+    r.write('other.txt', 'another writer')
+    await r.git('add', 'other.txt')
+  })).rejects.toThrow('index changed')
+  expect(await r.git('rev-parse', 'HEAD')).toBe(before)
+  expect(await r.git('diff', '--cached', '--name-only')).toBe('later.txt\nother.txt')
 })
 
 test('commitPlan: staged files skip add -A and only staged sensitive paths count', async () => {
@@ -333,6 +396,17 @@ async function remotePair() {
   await configure(r.host, leo, { name: 'Leo Park', email: 'leo@example.com' })
   return { r, bare, leo }
 }
+
+test('Sync fetches new upstream work before deciding whether to pull', async () => {
+  const { r, leo } = await remotePair()
+  writeFiles(leo, { 'a.txt': 'upstream\n' })
+  await gitIn(r.host, leo, 'commit', '-am', 'feat: upstream')
+  await gitIn(r.host, leo, 'push')
+  const { branch } = (await snap(r)).status
+  expect(branch.behind).toBe(0)
+  expect(await sync(r.host, r.dir, branch)).toEqual({ ok: true })
+  expect(readFileSync(join(r.dir, 'a.txt'), 'utf8')).toBe('upstream\n')
+})
 
 test('sync pushes when ahead; reports detached HEAD', async () => {
   const { r } = await remotePair()
@@ -441,7 +515,7 @@ test('sync runs its steps through a caller runner when given one', async () => {
     seen.push(...steps)
   })
   expect(res).toEqual({ ok: true })
-  expect(seen).toEqual([['push']])
+  expect(seen).toEqual([['fetch'], ['push']])
 })
 
 test('commitPlan refuses while a merge conflict is unresolved, and nothing gets committed', async () => {
@@ -456,6 +530,9 @@ test('commitPlan refuses while a merge conflict is unresolved, and nothing gets 
   expect(merge.exitCode).not.toBe(0)
   const s = await snap(r)
   expect(s.status.entries.some((e) => e.index === 'conflicted')).toBe(true)
+  const conflict = await fileDiff(r.host, r.dir, 'a.txt', { staged: false, untracked: false })
+  expect(emptyDiffNotice(conflict.file)).toContain('Unresolved conflict.')
+  await expect(discard(r.host, r.dir, s.status.entries)).rejects.toThrow('Resolve conflicts first.')
   for (const mode of ['commit', 'commit-push', 'amend'] as const) {
     for (const smartCommit of [true, false]) {
       expect(commitPlan(s, { message: 'm', mode, smartCommit })).toEqual({ steps: [], sensitive: [], viaAgentShell: false, refusal: 'Resolve conflicts first.' })

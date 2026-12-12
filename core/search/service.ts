@@ -187,11 +187,11 @@ export async function buildReplacePlan(host: Host, root: string, q: SearchQuery,
   for (const group of groups.groups()) {
     const read = await readForReplace(host, root, group.rel)
     if ('reason' in read) { skipped.push({ rel: group.rel, reason: read.reason }); continue }
-    const plan = planReplace(q, replacement, [{ ...group, text: read.text }])
+    const plan = planReplace(q, replacement, [{ ...group, text: read.text }], result.engine === 'rg')
     skipped.push(...plan.skipped)
     for (const file of plan.files) {
       if (exceedsWriteCap(file.after)) { skipped.push({ rel: file.rel, reason: 'too-large' }); continue }
-      const bytes = (file.before.length + file.after.length + file.rel.length) * 2 + 64
+      const bytes = (file.before.length + file.after.length + file.rel.length) * 2 + (file.lines?.length ?? 0) * 8 + 64
       if (retainedBytes + bytes > REPLACE_BUDGET) throw new Error('Replacement review exceeds 32 MiB. Narrow the search before replacing.')
       retainedBytes += bytes
       files.push(file)
@@ -204,6 +204,7 @@ export async function applyReplace(host: Host, root: string, plan: ReplaceFile[]
   const written: string[] = []
   const skipped: Skipped[] = []
   for (const file of plan) {
+    if (file.before === file.after) continue
     if (exceedsWriteCap(file.after)) { skipped.push({ rel: file.rel, reason: 'too-large' }); continue }
     const read = await readForReplace(host, root, file.rel)
     if ('reason' in read) { skipped.push({ rel: file.rel, reason: read.reason }); continue }
