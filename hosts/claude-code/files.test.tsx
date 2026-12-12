@@ -53,16 +53,19 @@ test('Down from a short filename query retains native list arrow routing', async
   await ui.unmount()
 })
 
-test('Files native Windows confirmation refuses a canonical Unicode sibling before effects', async ($, on) => {
+test('Files refuses a visible selection in a canonical Unicode sibling before confirmation', async ($, on) => {
   on('ui.focus', { plugin: '*' }, () => ({}))
-  const seen = await world($, on, true, undefined, path => path.replace(ROOT, path.includes('/src') ? 'C:/fixture/K' : 'C:/fixture/k'))
-  await $.classic.CwdChanged({ old_cwd: ROOT, new_cwd: `C:${ROOT}` })
+  // Use the kit's regular project root so the row exists on every OS. The core
+  // suite also exercises drive-letter aliases with an explicit Windows host.
+  const seen = await world($, on, true, undefined, path => path.replace(ROOT, path.includes('/src') ? '/fixture/K' : '/fixture/k'))
+  await $.command.run(jei('src/api/user.ts'))
   const ui = await nativeMount($)({ plugin: 'jei', surface: 'terminal', component: 'Pane', props: paneProps(24, 5), requestId: 'jei' })
+  expect(await ui.find({ key: 'row-src/api/user.ts' })).toBeDefined()
   await $.ui.focus({ component: 'Pane', requestId: 'jei', plugin: 'jei', element: 'row-src/api/user.ts', origin: { kind: 'person' } })
   await ui.press({ key: 'key-d' })
   expect(await ui.find({ key: 'files-operation-confirm' })).toBeUndefined()
-  // ponytail: off Windows the drive-letter alias fails metadata verification first; both refuse before effects.
-  expect(seen.toasts.at(-1)).toMatch(/outside|Cannot verify filesystem metadata/); expect(seen.effects).toEqual([])
+  expect(seen.toasts.at(-1)).toContain('outside')
+  expect(seen.effects).toEqual([])
   await ui.unmount()
 })
 
