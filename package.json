@@ -1,6 +1,6 @@
 {
   "name": "opencode-jei",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "The parts of an IDE you still need when the AI writes the code: a file tree, project search and a full Git panel, docked beside your Claude Code or OpenCode session.",
   "type": "module",
   "license": "MIT",
@@ -8,7 +8,13 @@
     "type": "git",
     "url": "git+https://github.com/maurild14/just-enough-ide.git"
   },
-  "keywords": ["opencode", "claude-code", "plugin", "file-tree", "git"],
+  "keywords": [
+    "opencode",
+    "claude-code",
+    "plugin",
+    "file-tree",
+    "git"
+  ],
   "exports": {
     ".": "./index.ts",
     "./server": "./index.ts",
@@ -42,10 +48,18 @@
     "solid-js": ">=1.9.0"
   },
   "peerDependenciesMeta": {
-    "@opencode/plugin": { "optional": true },
-    "@opentui/core": { "optional": true },
-    "@opentui/solid": { "optional": true },
-    "solid-js": { "optional": true }
+    "@opencode/plugin": {
+      "optional": true
+    },
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@opencode/plugin": "2.0.32",
