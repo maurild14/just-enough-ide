@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/maurild14/just-enough-ide/compare/v0.4.0...v0.4.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* bind Git, Search and Files actions to reviewed changes and visible selections ([c7d41c8](https://github.com/maurild14/just-enough-ide/commit/c7d41c841745593ef5929cce86dc235d3f8ecd8d))
+
 ## 0.4.0
 
 First public release, published by hand (see `CONTRIBUTING.md`, Releases). Versions 0.1 to 0.3 were internal milestones and were never published.
